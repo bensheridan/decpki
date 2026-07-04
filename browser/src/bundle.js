@@ -96,7 +96,18 @@ function buildSigningPayload(bundle) {
   return encodeCbor(payload);
 }
 
-export async function validateBundle(bundle) {
+function toHex(u8) {
+  return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * @param {object} bundle decoded bundle
+ * @param {string[]|Uint8Array[]|null} trustedValidatorKeys optional pinned validator
+ *   public keys (hex strings or raw bytes). When given, only signatures from these
+ *   keys count toward the quorum threshold; without it, the keys embedded in the
+ *   bundle are trusted. Duplicate signatures from the same validator count once.
+ */
+export async function validateBundle(bundle, trustedValidatorKeys = null) {
   if (bundle.fmtVer !== CURRENT_FORMAT_VERSION) {
     throw new BundleValidationError('version', `Unsupported format version: ${bundle.fmtVer}`);
   }
@@ -106,22 +117,28 @@ export async function validateBundle(bundle) {
     throw new BundleValidationError('expired', 'Bundle has expired');
   }
 
+  const trusted = trustedValidatorKeys
+    ? new Set(trustedValidatorKeys.map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))))
+    : null;
+
   const signingPayload = buildSigningPayload(bundle);
 
-  let validSigCount = 0;
+  const validSigners = new Set();
   for (const sig of bundle.signatures) {
+    const pkHex = toHex(sig.validatorPubkey);
+    if (trusted && !trusted.has(pkHex)) continue; // unpinned keys don't count
     const ok = await verifyEd25519(sig.validatorPubkey, signingPayload, sig.signature);
-    if (ok) validSigCount++;
+    if (ok) validSigners.add(pkHex);
   }
 
-  if (validSigCount < bundle.threshold) {
+  if (validSigners.size < bundle.threshold) {
     throw new BundleValidationError(
       'quorum',
-      `Quorum failure: ${validSigCount} valid signatures, need ${bundle.threshold}`
+      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${bundle.threshold}`
     );
   }
 
   // Attach valid signature count for downstream use
-  bundle._validSigCount = validSigCount;
+  bundle._validSigCount = validSigners.size;
   return bundle;
 }

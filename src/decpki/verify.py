@@ -30,7 +30,69 @@ class VerifyResult:
     message: str
 
 
-def verify(bundle_path: str | Path, did: str) -> VerifyResult:
+def verify_bundle_integrity(
+    bundle: TrustBundle,
+    trusted_validator_pubkeys: list[bytes] | None = None,
+) -> tuple[bool, str]:
+    """Verify a bundle's validator quorum signatures and Merkle root.
+
+    When trusted_validator_pubkeys is given, only signatures from those pinned
+    keys count toward the threshold; otherwise the keys embedded in the bundle
+    are trusted (prototype mode — a forged bundle passes if self-consistent).
+    Duplicate signatures from the same validator count once. Expiry is NOT
+    checked here — callers must check bundle.expires_at at time of use.
+
+    Returns (ok, message).
+    """
+    from .bundle import serialise_bundle_for_signing as _sfs
+    from .merkle import build_tree, get_root
+
+    signing_bundle = TrustBundle(
+        format_version=bundle.format_version,
+        snapshot_block=bundle.snapshot_block,
+        snapshot_root=bundle.snapshot_root,
+        issued_at=bundle.issued_at,
+        expires_at=bundle.expires_at,
+        threshold=bundle.threshold,
+        validator_set=bundle.validator_set,
+        identities=bundle.identities,
+        signatures=[],
+    )
+    signing_bytes = _sfs(signing_bundle)
+
+    valid_signers: set[bytes] = set()
+    for sig in bundle.signatures:
+        if (
+            trusted_validator_pubkeys is not None
+            and sig.validator_pubkey not in trusted_validator_pubkeys
+        ):
+            continue  # signatures from unpinned keys don't count
+        try:
+            pub = Ed25519PublicKey.from_public_bytes(sig.validator_pubkey)
+            pub.verify(sig.signature, signing_bytes)
+        except Exception:
+            return False, f"signature verification failed for {sig.validator_did}"
+        valid_signers.add(sig.validator_pubkey)
+
+    if len(valid_signers) < bundle.threshold:
+        return False, (
+            f"quorum failure: {len(valid_signers)} valid signature(s) from distinct"
+            f" trusted validators, threshold is {bundle.threshold}"
+        )
+
+    active_sorted = sorted(bundle.identities, key=lambda e: e.record.did)
+    leaf_data = [serialise_record(e.record) for e in active_sorted]
+    if get_root(build_tree(leaf_data)) != bundle.snapshot_root:
+        return False, "Merkle root mismatch — bundle contents were altered"
+
+    return True, "ok"
+
+
+def verify(
+    bundle_path: str | Path,
+    did: str,
+    trusted_validator_pubkeys: list[bytes] | None = None,
+) -> VerifyResult:
     raw = Path(bundle_path).read_bytes()
     bundle = deserialise_bundle(raw)
 
@@ -43,17 +105,10 @@ def verify(bundle_path: str | Path, did: str) -> VerifyResult:
             message=msg,
         )
 
-    # 1. Quorum check
-    if len(bundle.signatures) < bundle.threshold:
-        return result(
-            Outcome.QUORUM_FAILURE,
-            msg=(
-                f"QUORUM FAILURE: bundle has {len(bundle.signatures)} signature(s),"
-                f" threshold is {bundle.threshold}"
-            ),
-        )
-
-    # 2. Signature verification — reconstruct signing bytes (signatures=[])
+    # 1. Signature verification — reconstruct signing bytes (signatures=[]).
+    # When trusted_validator_pubkeys is given, only signatures from those pinned
+    # keys count toward the quorum; otherwise the keys embedded in the bundle
+    # are trusted. Duplicate signatures from the same validator count once.
     signing_bundle = TrustBundle(
         format_version=bundle.format_version,
         snapshot_block=bundle.snapshot_block,
@@ -67,7 +122,13 @@ def verify(bundle_path: str | Path, did: str) -> VerifyResult:
     )
     signing_bytes = serialise_bundle_for_signing(signing_bundle)
 
+    valid_signers: set[bytes] = set()
     for sig in bundle.signatures:
+        if (
+            trusted_validator_pubkeys is not None
+            and sig.validator_pubkey not in trusted_validator_pubkeys
+        ):
+            continue
         try:
             pub = Ed25519PublicKey.from_public_bytes(sig.validator_pubkey)
             pub.verify(sig.signature, signing_bytes)
@@ -76,6 +137,17 @@ def verify(bundle_path: str | Path, did: str) -> VerifyResult:
                 Outcome.TAMPERED,
                 msg=f"TAMPERED: signature verification failed for {sig.validator_did}",
             )
+        valid_signers.add(sig.validator_pubkey)
+
+    # 2. Quorum check — distinct trusted validators only
+    if len(valid_signers) < bundle.threshold:
+        return result(
+            Outcome.QUORUM_FAILURE,
+            msg=(
+                f"QUORUM FAILURE: bundle has {len(valid_signers)} valid signature(s)"
+                f" from distinct trusted validators, threshold is {bundle.threshold}"
+            ),
+        )
 
     # 3. Expiry check
     if bundle.expires_at <= time.time():

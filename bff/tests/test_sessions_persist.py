@@ -52,7 +52,7 @@ def test_revocation_survives_restart(tmp_path):
     payload = jose_jwt.decode(session_jwt, os.environ["SESSION_SECRET"], algorithms=["HS256"])
     jti = payload["jti"]
     session_id = token[:16]
-    s1.revoke_session(session_id)
+    s1.revoke_session(session_id, "did:local:test")
     s1.close()
 
     s2 = SqliteSessionStore(path=path)
@@ -66,7 +66,7 @@ def test_other_sessions_unaffected_after_revoke_restart(tmp_path):
     t1, _ = s1.issue_refresh_token("did:local:test")
     t2, _ = s1.issue_refresh_token("did:local:test")
     s1.issue_session_token("did:local:test", refresh_token_hex=t1)
-    s1.revoke_session(t1[:16])
+    s1.revoke_session(t1[:16], "did:local:test")
     s1.close()
 
     s2 = SqliteSessionStore(path=path)

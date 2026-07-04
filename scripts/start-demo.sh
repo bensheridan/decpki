@@ -42,6 +42,25 @@ if [[ -z "${SESSION_SECRET:-}" ]]; then
     echo "WARNING: SESSION_SECRET not set — generated ephemeral key. Not suitable for production." >&2
 fi
 
+# Pin validator public keys for bundle quorum verification (if key files exist)
+if [[ -z "${TRUSTED_VALIDATOR_KEYS:-}" ]]; then
+    TRUSTED_VALIDATOR_KEYS="$(python3 - "$REPO_ROOT" <<'EOF'
+import json, sys
+from pathlib import Path
+keys = []
+for name in ("alpha", "beta", "gamma"):
+    p = Path(sys.argv[1]) / f"{name}.key.json"
+    if p.exists():
+        keys.append(json.loads(p.read_text())["public_key"])
+print(",".join(keys))
+EOF
+)"
+    export TRUSTED_VALIDATOR_KEYS
+    if [[ -z "$TRUSTED_VALIDATOR_KEYS" ]]; then
+        echo "WARNING: no validator key files found — BFF will trust keys embedded in the bundle." >&2
+    fi
+fi
+
 # Clean shutdown of entire process group on exit
 trap 'kill 0' EXIT INT TERM
 
@@ -52,6 +71,7 @@ trap 'kill 0' EXIT INT TERM
     BFF_STORE_PATH="${BFF_STORE_PATH}" \
     BUNDLE_PATH="${BUNDLE_PATH}" \
     BUNDLE_REFRESH_INTERVAL="${BUNDLE_REFRESH_INTERVAL:-5}" \
+    TRUSTED_VALIDATOR_KEYS="${TRUSTED_VALIDATOR_KEYS}" \
     uvicorn main:app --port "$BFF_PORT" --log-level warning
 ) &
 

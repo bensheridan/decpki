@@ -8,6 +8,9 @@ REFRESH_LIFETIME_SECONDS: refresh token lifetime (default 604800)
 BFF_STORE_PATH          : SQLite database path (default /tmp/decpki-bff.db);
                           set to ':memory:' for a transient in-memory store
 BUNDLE_PATH             : path to the trust bundle CBOR file
+TRUSTED_VALIDATOR_KEYS  : comma-separated hex Ed25519 validator public keys pinned
+                          for bundle quorum verification (unset = prototype mode,
+                          trusts keys embedded in the bundle)
 ENROLMENT_DIR           : enrolment request directory (default /tmp/decpki-enrolments)
 RP_ID                   : WebAuthn relying party ID (default localhost)
 ALLOWED_ORIGINS         : comma-separated origins accepted in clientDataJSON
@@ -121,6 +124,10 @@ def start_registration(did: str | None = Query(default=None)):
         nonce = _b64url(secrets.token_bytes(32))
         _nonces[did] = {"nonce": nonce, "expires_at": int(time.time()) + 60}
         pending_did = did
+        owner_cred_id = (
+            promoted.credential_id if hasattr(promoted, "credential_id")
+            else promoted.get("credential_id", "")
+        )
 
         _challenges[pending_did] = {
             "raw": raw_challenge,
@@ -142,6 +149,7 @@ def start_registration(did: str | None = Query(default=None)):
             "request_type": "add_credential",
             "pending_did": pending_did,
             "ownership_nonce": nonce,
+            "ownership_allow_credentials": [{"type": "public-key", "id": owner_cred_id}],
         }
 
     pending_did = f"did:local:{uuid.uuid4()}"
@@ -227,10 +235,25 @@ def submit_registration(body: SubmitRequest):
     if stored["request_type"] == "add_credential":
         if body.ownership_assertion is None:
             raise HTTPException(status_code=422, detail="Ownership proof required for add_credential flow.")
-        nonce_entry = _nonces.get(pending_did)
+        nonce_entry = _nonces.pop(pending_did, None)
         if nonce_entry is None or int(time.time()) > nonce_entry["expires_at"]:
             raise HTTPException(status_code=422, detail="Ownership nonce expired or not found.")
-        _nonces.pop(pending_did, None)
+        enrolment = _find_promoted_enrolment(pending_did)
+        if enrolment is None:
+            raise HTTPException(status_code=404, detail=f"DID not found: {pending_did}")
+        ownership_response = body.ownership_assertion.get("response", {})
+        ownership_ok = verify_assertion(
+            authenticator_data_b64=ownership_response.get("authenticatorData", ""),
+            client_data_json_b64=ownership_response.get("clientDataJSON", ""),
+            signature_b64=ownership_response.get("signature", ""),
+            public_key_hex=enrolment.get("public_key_hex", ""),
+            expected_challenge_hex=_b64url_decode(nonce_entry["nonce"]).hex(),
+            algorithm=enrolment.get("algorithm", "ed25519"),
+            expected_origins=_ALLOWED_ORIGINS,
+            expected_rp_id=_RP_ID,
+        )
+        if not ownership_ok:
+            raise HTTPException(status_code=422, detail="Ownership proof verification failed.")
 
     try:
         req = _store.create(
@@ -501,7 +524,9 @@ def api_revoke_session(session_id: str, authorization: str | None = Header(defau
         raise HTTPException(status_code=401, detail=str(e))
     if _session_store.is_jti_revoked(payload["jti"]):
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    found, _ = _session_store.revoke_session(session_id)
+    # Scoped to the caller's own DID — cross-user revocation goes through
+    # validator-quorum revocation of the DID in the trust bundle instead.
+    found, _ = _session_store.revoke_session(session_id, did=payload["sub"])
     if not found:
         raise HTTPException(status_code=404, detail="Session not found")
     # self_revoked: the jti of the caller's session was just blocklisted

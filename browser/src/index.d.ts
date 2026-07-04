@@ -2,6 +2,12 @@ export interface ClientConfig {
   bundleEndpoint: string;
   swPath?: string;
   swScope?: string;
+  /**
+   * Pinned validator public keys (hex). When set, only bundle signatures from
+   * these keys count toward the quorum threshold; when omitted, the keys
+   * embedded in the bundle are trusted.
+   */
+  trustedValidatorKeys?: string[];
 }
 
 export type Outcome =
@@ -26,6 +32,7 @@ export interface BundleSyncState {
   endpointUrl: string;
   lastError: string | null;
   lastBundleExpiresAt?: number;
+  trustedValidatorKeys?: string[] | null;
 }
 
 export declare class UnsupportedBrowserError extends Error {

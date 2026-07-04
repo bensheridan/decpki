@@ -69,3 +69,44 @@ describe('validateBundle (via decodeBundle + validateBundle)', () => {
     verifyEd25519.mockResolvedValue(true); // restore
   });
 });
+
+describe('validateBundle with pinned validator keys', () => {
+  const toHex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+
+  function freshBundle() {
+    const bundle = decodeBundle(b64ToArrayBuffer(VALID_BUNDLE_B64));
+    bundle.expiresAt = Math.floor(Date.now() / 1000) + 86400;
+    return bundle;
+  }
+
+  it('accepts when enough signatures come from pinned keys', async () => {
+    const bundle = freshBundle();
+    const pinned = bundle.signatures.slice(0, 2).map((s) => toHex(s.validatorPubkey));
+    await expect(validateBundle(bundle, pinned)).resolves.toBeTruthy();
+    expect(bundle._validSigCount).toBe(2);
+  });
+
+  it('rejects (quorum) when pinned keys do not match the bundle signers', async () => {
+    const bundle = freshBundle();
+    const strangers = ['aa'.repeat(32), 'bb'.repeat(32)];
+    await expect(validateBundle(bundle, strangers)).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('rejects (quorum) when only one signer is pinned and threshold is 2', async () => {
+    const bundle = freshBundle();
+    const pinned = [toHex(bundle.signatures[0].validatorPubkey)];
+    await expect(validateBundle(bundle, pinned)).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('counts duplicate signatures from the same validator only once', async () => {
+    const bundle = freshBundle();
+    bundle.signatures = [bundle.signatures[0], bundle.signatures[0]]; // same signer twice
+    await expect(validateBundle(bundle)).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('accepts Uint8Array pinned keys as well as hex strings', async () => {
+    const bundle = freshBundle();
+    const pinned = bundle.signatures.slice(0, 2).map((s) => s.validatorPubkey);
+    await expect(validateBundle(bundle, pinned)).resolves.toBeTruthy();
+  });
+});

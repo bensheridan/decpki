@@ -41,7 +41,7 @@ class TestSqliteSessionStore:
         from jose import jwt
         payload = jwt.decode(session_token, os.environ["SESSION_SECRET"], algorithms=["HS256"])
         session_id = token[:16]
-        self.store.revoke_session(session_id)
+        self.store.revoke_session(session_id, "did:test:1")
         assert self.store.is_jti_revoked(payload["jti"])
 
     def test_list_sessions_returns_active_entries(self):
@@ -67,17 +67,24 @@ class TestSqliteSessionStore:
         assert self.store.list_sessions("did:unknown") == []
 
     def test_revoke_session_returns_false_for_unknown(self):
-        found, token_hex = self.store.revoke_session("0000000000000000")
+        found, token_hex = self.store.revoke_session("0000000000000000", "did:test:1")
         assert found is False
         assert token_hex is None
 
     def test_revoke_session_idempotent_second_call(self):
         token, _ = self.store.issue_refresh_token("did:test:4")
         session_id = token[:16]
-        found1, _ = self.store.revoke_session(session_id)
-        found2, _ = self.store.revoke_session(session_id)
+        found1, _ = self.store.revoke_session(session_id, "did:test:4")
+        found2, _ = self.store.revoke_session(session_id, "did:test:4")
         assert found1 is True
         assert found2 is False
+
+    def test_revoke_session_scoped_to_own_did(self):
+        token, _ = self.store.issue_refresh_token("did:test:victim")
+        found, _ = self.store.revoke_session(token[:16], "did:test:attacker")
+        assert found is False
+        # Victim's session is untouched
+        assert self.store.consume_refresh_token(token) is not None
 
     def test_issue_session_token_updates_last_jti(self):
         token, _ = self.store.issue_refresh_token("did:test:5")
@@ -181,3 +188,15 @@ class TestSessionsEndpoint:
         r2 = client.get("/login/verify", headers={"Authorization": f"Bearer {session_token}"})
         assert r2.status_code == 401
         assert "revoked" in r2.json()["detail"].lower()
+
+    def test_delete_other_users_session_returns_404(self, client_with_session):
+        client, session_token, _, _ = client_with_session
+        import main as main_module
+        victim_refresh, _ = main_module._session_store.issue_refresh_token("did:local:victim")
+        r = client.delete(
+            f"/api/sessions/{victim_refresh[:16]}",
+            headers={"Authorization": f"Bearer {session_token}"},
+        )
+        assert r.status_code == 404
+        # Victim's session must be untouched
+        assert main_module._session_store.consume_refresh_token(victim_refresh) is not None

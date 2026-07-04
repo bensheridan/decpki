@@ -142,9 +142,11 @@ class SessionStore:
             })
         return result
 
-    def revoke_session(self, session_id: str) -> tuple[bool, str | None]:
-        for token_hex, entry in list(self._refresh_tokens.items()):
+    def revoke_session(self, session_id: str, did: str) -> tuple[bool, str | None]:
+        """Revoke a session by ID, scoped to the given DID's own sessions."""
+        for token_hex in list(self._sessions_by_did.get(did, set())):
             if token_hex[:16] == session_id:
+                entry = self._refresh_tokens.get(token_hex, {})
                 last_jti = entry.get("last_jti", "")
                 if last_jti:
                     self._jti_blocklist.add(last_jti)
@@ -328,12 +330,13 @@ class SqliteSessionStore:
             for r in rows
         ]
 
-    def revoke_session(self, session_id: str) -> tuple[bool, str | None]:
+    def revoke_session(self, session_id: str, did: str) -> tuple[bool, str | None]:
+        """Revoke a session by ID, scoped to the given DID's own sessions."""
         now = int(time.time())
         lifetime = int(os.environ.get("SESSION_LIFETIME_SECONDS", str(_SESSION_LIFETIME)))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT token_hex, last_jti FROM refresh_tokens"
+                "SELECT token_hex, last_jti FROM refresh_tokens WHERE did = ?", (did,)
             ).fetchall()
         for token_hex, last_jti in rows:
             if token_hex[:16] == session_id:

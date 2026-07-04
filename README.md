@@ -19,6 +19,23 @@ Clients verify service identities with **zero network calls** — a signed CBOR 
 
 See [decentralized-pki-design.md](decentralized-pki-design.md) for the full design rationale.
 
+## Validator key pinning
+
+Bundles embed the validator public keys alongside their signatures, so a verifier that
+trusts the embedded keys would accept any self-consistent forged bundle. Every verifier
+in the stack therefore supports pinning the expected validator keys, and only counts
+signatures from pinned keys (deduplicated per validator) toward the quorum threshold:
+
+- **BFF**: set `TRUSTED_VALIDATOR_KEYS` to comma-separated hex public keys
+  (`start-demo.sh` extracts them from the `*.key.json` files automatically)
+- **CLI**: `decpki verify --bundle bundle.cbor --did <did> --trusted-key alpha.key.json --trusted-key beta.key.json`
+  (accepts hex strings or key-file paths)
+- **Browser SDK**: pass `trustedValidatorKeys: ["<hex>", ...]` to the `DecPKIClient`
+  config; the service worker enforces it on every bundle sync
+
+Without pinning, all three fall back to trusting the embedded keys (prototype mode);
+the BFF logs a warning at startup when this is the case.
+
 ## Device binding
 
 The WebAuthn credential itself is hardware-bound: platform authenticators keep the

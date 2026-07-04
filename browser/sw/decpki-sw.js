@@ -128,7 +128,11 @@ function buildSigningPayload(bundle) {
   });
 }
 
-async function validateBundle(bundle) {
+function toHex(u8) {
+  return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function validateBundle(bundle, trustedValidatorKeys = null) {
   if (bundle.fmtVer !== CURRENT_FORMAT_VERSION) {
     throw new BundleValidationError('version');
   }
@@ -138,27 +142,35 @@ async function validateBundle(bundle) {
     throw new BundleValidationError('expired', 'Bundle has already expired');
   }
 
+  // Only signatures from pinned keys count toward quorum (when configured);
+  // duplicate signatures from the same validator count once.
+  const trusted = trustedValidatorKeys
+    ? new Set(trustedValidatorKeys.map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))))
+    : null;
+
   const signingPayload = buildSigningPayload(bundle);
-  let validSigCount = 0;
+  const validSigners = new Set();
   for (const sig of bundle.signatures) {
+    const pkHex = toHex(sig.validatorPubkey);
+    if (trusted && !trusted.has(pkHex)) continue;
     const ok = await verifyEd25519(sig.validatorPubkey, signingPayload, sig.signature);
-    if (ok) validSigCount++;
+    if (ok) validSigners.add(pkHex);
   }
 
-  if (validSigCount < bundle.threshold) {
+  if (validSigners.size < bundle.threshold) {
     throw new BundleValidationError(
       'quorum',
-      `Quorum failure: ${validSigCount} valid signatures, need ${bundle.threshold}`
+      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${bundle.threshold}`
     );
   }
 
-  bundle._validSigCount = validSigCount;
+  bundle._validSigCount = validSigners.size;
   return bundle;
 }
 
 // ─── Sync ─────────────────────────────────────────────────────────────────────
 
-async function doSync(endpointUrl) {
+async function doSync(endpointUrl, trustedValidatorKeys = null) {
   if (syncInProgress) return;
   syncInProgress = true;
 
@@ -168,7 +180,7 @@ async function doSync(endpointUrl) {
 
     const arrayBuffer = await response.arrayBuffer();
     const bundle = decodeBundle(arrayBuffer);
-    await validateBundle(bundle);
+    await validateBundle(bundle, trustedValidatorKeys);
 
     await saveBundle(bundle);
     await saveSyncState({
@@ -177,6 +189,7 @@ async function doSync(endpointUrl) {
       endpointUrl,
       lastError: null,
       lastBundleExpiresAt: bundle.expiresAt,
+      trustedValidatorKeys,
     });
 
     channel.postMessage({ type: 'BUNDLE_UPDATED', expiresAt: bundle.expiresAt });
@@ -186,6 +199,7 @@ async function doSync(endpointUrl) {
       status: 'failed',
       endpointUrl,
       lastError: e.message,
+      trustedValidatorKeys,
     });
     channel.postMessage({ type: 'SYNC_FAILED', error: e.message });
   } finally {
@@ -199,7 +213,7 @@ async function maybeSyncOnActivate() {
 
   const bundle = await loadBundle();
   if (!bundle) {
-    await doSync(state.endpointUrl);
+    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
     return;
   }
 
@@ -207,7 +221,7 @@ async function maybeSyncOnActivate() {
   const windowLength = bundle.expiresAt - bundle.issuedAt;
   const elapsed = Math.floor(Date.now() / 1000) - bundle.issuedAt;
   if (elapsed > SYNC_THRESHOLD * windowLength) {
-    await doSync(state.endpointUrl);
+    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
   }
 }
 
@@ -227,7 +241,7 @@ self.addEventListener('message', (event) => {
   if (type === 'SYNC_REQUEST') {
     if (event.source) event.source.postMessage({ type: 'SYNC_ACK' });
     loadSyncState().then((state) => {
-      if (state?.endpointUrl) doSync(state.endpointUrl);
+      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
     });
     return;
   }
@@ -249,7 +263,7 @@ self.addEventListener('message', (event) => {
 
   if (type === 'ONLINE') {
     loadSyncState().then((state) => {
-      if (state?.endpointUrl) doSync(state.endpointUrl);
+      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
     });
   }
 });

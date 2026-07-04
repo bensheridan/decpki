@@ -53,7 +53,7 @@ export class DecPKIRegistration {
       try {
         ownershipAssertion = await startAuthentication({
           challenge: startData.ownership_nonce,
-          allowCredentials: [],
+          allowCredentials: startData.ownership_allow_credentials || [],
           userVerification: 'preferred',
         });
       } catch (e) {

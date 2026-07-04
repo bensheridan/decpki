@@ -19,6 +19,9 @@ export class DecPKIClient {
       bundleEndpoint: endpoint,
       swPath: config.swPath || '/decpki-sw.js',
       swScope: config.swScope || '/',
+      // Optional pinned validator public keys (hex strings). When set, only
+      // bundle signatures from these keys count toward the quorum threshold.
+      trustedValidatorKeys: config.trustedValidatorKeys || null,
     };
     this._bundle = null;
     this._sw = null;
@@ -52,14 +55,18 @@ export class DecPKIClient {
     const stored = await loadBundle();
     if (stored) this._bundle = stored;
 
-    // Save endpoint URL to sync state if not already set
+    // Save endpoint URL and pinned validator keys to sync state if changed
     const syncState = await loadSyncState();
-    if (!syncState || syncState.endpointUrl !== this._config.bundleEndpoint) {
+    const keysChanged =
+      JSON.stringify(syncState?.trustedValidatorKeys ?? null) !==
+      JSON.stringify(this._config.trustedValidatorKeys);
+    if (!syncState || syncState.endpointUrl !== this._config.bundleEndpoint || keysChanged) {
       await saveSyncState({
         lastSync: syncState?.lastSync ?? null,
         status: 'idle',
         endpointUrl: this._config.bundleEndpoint,
         lastError: null,
+        trustedValidatorKeys: this._config.trustedValidatorKeys,
       });
     }
 

@@ -162,10 +162,36 @@ _OUTCOME_EXIT_CODES = {
 @cli.command()
 @click.option("--bundle", "bundle_path", required=True, help="Path to .cbor bundle file")
 @click.option("--did", required=True, help="DID to verify")
-def verify_cmd(bundle_path, did):
+@click.option(
+    "--trusted-key",
+    "trusted_keys",
+    multiple=True,
+    help=(
+        "Pinned validator public key: hex string or path to a validator .key.json. "
+        "Repeatable. When given, only signatures from these keys count toward the "
+        "quorum; without it, the keys embedded in the bundle are trusted."
+    ),
+)
+def verify_cmd(bundle_path, did, trusted_keys):
     """Verify a DID against a trust bundle. Zero network calls."""
+    pinned = None
+    if trusted_keys:
+        import json
+
+        pinned = []
+        for tk in trusted_keys:
+            p = Path(tk)
+            try:
+                if p.exists():
+                    pinned.append(bytes.fromhex(json.loads(p.read_text())["public_key"]))
+                else:
+                    pinned.append(bytes.fromhex(tk))
+            except (ValueError, KeyError, json.JSONDecodeError) as e:
+                click.echo(f"Error: invalid --trusted-key {tk!r}: {e}", err=True)
+                sys.exit(2)
+
     try:
-        result = verify(bundle_path, did)
+        result = verify(bundle_path, did, trusted_validator_pubkeys=pinned)
     except BundleDecodeError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(9)

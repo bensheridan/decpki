@@ -261,3 +261,110 @@ def test_synced_passkey_accepted_by_default(client, monkeypatch):
         "ownership_assertion": None,
     })
     assert resp.status_code == 201
+
+
+# ── add_credential flow: ownership proof verification ──────────────────────────
+
+def _write_promoted_enrolment(tmp_dir: Path, did: str, public_key_hex: str, credential_id: str):
+    import uuid
+    promoted = tmp_dir / "promoted"
+    promoted.mkdir(parents=True, exist_ok=True)
+    record = {
+        "id": str(uuid.uuid4()),
+        "did": did,
+        "public_key_hex": public_key_hex,
+        "credential_id": credential_id,
+        "status": "promoted",
+        "algorithm": "ed25519",
+    }
+    (promoted / f"{record['id']}.json").write_text(json.dumps(record))
+
+
+def _sign_ownership_assertion(owner_key, nonce_b64: str, origin="http://localhost:3000"):
+    """Build a genuinely signed WebAuthn assertion over the ownership nonce."""
+    auth_data = hashlib.sha256(b"localhost").digest() + bytes([0x01]) + b"\x00\x00\x00\x01"
+    client_data = json.dumps({
+        "type": "webauthn.get",
+        "challenge": nonce_b64,
+        "origin": origin,
+    }).encode()
+    sig = owner_key.sign(auth_data + hashlib.sha256(client_data).digest())
+    return {
+        "id": "owner-cred",
+        "rawId": "owner-cred",
+        "type": "public-key",
+        "response": {
+            "authenticatorData": _b64url(auth_data),
+            "clientDataJSON": _b64url(client_data),
+            "signature": _b64url(sig),
+        },
+    }
+
+
+def _start_add_credential(client, tmp_path, did="did:local:owner-test"):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    owner_key = Ed25519PrivateKey.generate()
+    owner_pub_hex = owner_key.public_key().public_bytes_raw().hex()
+    _write_promoted_enrolment(tmp_path / "enrolments", did, owner_pub_hex, "owner-cred")
+
+    start = client.post(f"/enrolment/start?did={did}")
+    assert start.status_code == 200
+    start_data = start.json()
+    assert start_data["request_type"] == "add_credential"
+    assert start_data["ownership_allow_credentials"][0]["id"] == "owner-cred"
+
+    # New credential being added (fresh key, fresh credential id)
+    client_data = json.dumps({
+        "type": "webauthn.create",
+        "challenge": start_data["challenge"],
+        "origin": "http://localhost:3000",
+    }).encode()
+    new_credential = {
+        "id": _b64url(b"\x77" * 16),
+        "rawId": _b64url(b"\x77" * 16),
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": _b64url(client_data),
+            "attestationObject": _make_attestation_b64(
+                _make_cose_ed25519_key(b"\xcd" * 32), b"\x77" * 16
+            ),
+        },
+    }
+    return owner_key, start_data, new_credential
+
+
+def test_add_credential_with_valid_ownership_proof(client, tmp_path):
+    owner_key, start_data, new_credential = _start_add_credential(client, tmp_path)
+    assertion = _sign_ownership_assertion(owner_key, start_data["ownership_nonce"])
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": start_data["pending_did"],
+        "credential": new_credential,
+        "ownership_assertion": assertion,
+    })
+    assert resp.status_code == 201
+    assert resp.json()["did"] == start_data["pending_did"]
+
+
+def test_add_credential_with_wrong_key_rejected(client, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    _owner_key, start_data, new_credential = _start_add_credential(client, tmp_path)
+    attacker_key = Ed25519PrivateKey.generate()
+    assertion = _sign_ownership_assertion(attacker_key, start_data["ownership_nonce"])
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": start_data["pending_did"],
+        "credential": new_credential,
+        "ownership_assertion": assertion,
+    })
+    assert resp.status_code == 422
+    assert "Ownership proof" in resp.json()["detail"]
+
+
+def test_add_credential_with_garbage_assertion_rejected(client, tmp_path):
+    _owner_key, start_data, new_credential = _start_add_credential(client, tmp_path)
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": start_data["pending_did"],
+        "credential": new_credential,
+        "ownership_assertion": {"response": {}},
+    })
+    assert resp.status_code == 422
+    assert "Ownership proof" in resp.json()["detail"]
