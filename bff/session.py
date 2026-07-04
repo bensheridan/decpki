@@ -9,11 +9,12 @@ import threading
 import time
 import uuid
 
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ec import ECDSA, EllipticCurvePublicNumbers, SECP256R1
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from jose import jwt, JWTError  # noqa: F401 (re-export for callers)
+
+from cose import parse_authenticator_data
 
 
 _SESSION_SECRET = os.environ.get("SESSION_SECRET", "")
@@ -354,11 +355,18 @@ def verify_assertion(
     public_key_hex: str,
     expected_challenge_hex: str,
     algorithm: str = "ed25519",
+    expected_origins: list[str] | None = None,
+    expected_rp_id: str | None = None,
+    require_uv: bool = False,
 ) -> bool:
     """Verify a WebAuthn assertion against a stored public key.
 
     Supports algorithm="ed25519" and algorithm="es256".
     Verification data = authenticatorData || SHA-256(clientDataJSON) per W3C spec.
+
+    When expected_origins / expected_rp_id are given, the clientData origin and
+    the authenticator rpIdHash are checked (W3C spec §7.2 steps 9 and 15).
+    User presence (UP) is always required; require_uv additionally demands UV.
     """
     try:
         auth_data = _b64url_decode(authenticator_data_b64)
@@ -369,9 +377,21 @@ def verify_assertion(
         if client_data.get("type") != "webauthn.get":
             return False
 
+        if expected_origins is not None and client_data.get("origin") not in expected_origins:
+            return False
+
         recv_challenge_b64 = client_data.get("challenge", "")
         recv_challenge_hex = _b64url_decode(recv_challenge_b64).hex()
         if recv_challenge_hex != expected_challenge_hex:
+            return False
+
+        flags = parse_authenticator_data(auth_data)
+        if expected_rp_id is not None:
+            if flags["rp_id_hash"] != hashlib.sha256(expected_rp_id.encode()).digest():
+                return False
+        if not flags["user_present"]:
+            return False
+        if require_uv and not flags["user_verified"]:
             return False
 
         verification_data = auth_data + hashlib.sha256(client_data_raw).digest()
@@ -387,5 +407,5 @@ def verify_assertion(
             pub_key.verify(sig_bytes, verification_data)
 
         return True
-    except (InvalidSignature, Exception):
+    except Exception:
         return False

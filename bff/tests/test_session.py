@@ -206,3 +206,70 @@ def test_login_logout_idempotent(client):
     r2 = c.post("/login/logout", json={"refresh_token": ref_token})
     assert r1.status_code == 200
     assert r2.status_code == 200
+
+
+# ── verify_assertion hardening: origin, rpIdHash, UP/UV flags ──────────────────
+
+def _make_assertion(challenge_hex: str, *, rp_id=b"localhost", flags=0x01,
+                    origin="http://localhost:3000"):
+    """Build a genuinely signed Ed25519 assertion for verify_assertion tests."""
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    pub_hex = key.public_key().public_bytes_raw().hex()
+
+    auth_data = hashlib.sha256(rp_id).digest() + bytes([flags]) + b"\x00\x00\x00\x01"
+    client_data = json.dumps({
+        "type": "webauthn.get",
+        "challenge": _b64url(bytes.fromhex(challenge_hex)),
+        "origin": origin,
+    }).encode()
+    sig = key.sign(auth_data + hashlib.sha256(client_data).digest())
+
+    return {
+        "authenticator_data_b64": _b64url(auth_data),
+        "client_data_json_b64": _b64url(client_data),
+        "signature_b64": _b64url(sig),
+        "public_key_hex": pub_hex,
+    }
+
+
+class TestVerifyAssertionHardening:
+    CHALLENGE = "ab" * 32
+
+    def _verify(self, parts, **kwargs):
+        from session import verify_assertion
+        return verify_assertion(
+            expected_challenge_hex=self.CHALLENGE,
+            **parts,
+            **kwargs,
+        )
+
+    def test_valid_assertion_passes_all_checks(self):
+        parts = _make_assertion(self.CHALLENGE)
+        assert self._verify(
+            parts,
+            expected_origins=["http://localhost:3000"],
+            expected_rp_id="localhost",
+        ) is True
+
+    def test_wrong_origin_rejected(self):
+        parts = _make_assertion(self.CHALLENGE, origin="https://evil.example")
+        assert self._verify(parts, expected_origins=["http://localhost:3000"]) is False
+
+    def test_wrong_rp_id_hash_rejected(self):
+        parts = _make_assertion(self.CHALLENGE, rp_id=b"evil.example")
+        assert self._verify(parts, expected_rp_id="localhost") is False
+
+    def test_missing_up_flag_rejected(self):
+        parts = _make_assertion(self.CHALLENGE, flags=0x00)
+        assert self._verify(parts) is False
+
+    def test_uv_required_but_absent_rejected(self):
+        parts = _make_assertion(self.CHALLENGE, flags=0x01)  # UP only
+        assert self._verify(parts, require_uv=True) is False
+
+    def test_uv_required_and_present_passes(self):
+        parts = _make_assertion(self.CHALLENGE, flags=0x05)  # UP | UV
+        assert self._verify(parts, require_uv=True) is True

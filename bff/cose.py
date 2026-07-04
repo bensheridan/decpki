@@ -27,6 +27,11 @@ _COSE_KEY_Y = -3
 _AUTHDATA_MIN_LEN = 37
 _AUTHDATA_FLAG_AT = 0x40
 
+AUTHDATA_FLAG_UP = 0x01  # user present
+AUTHDATA_FLAG_UV = 0x04  # user verified
+AUTHDATA_FLAG_BE = 0x08  # backup eligible (synced passkey)
+AUTHDATA_FLAG_BS = 0x10  # backup state (currently backed up)
+
 
 def _b64url_decode(s: str) -> bytes:
     s = s.replace("-", "+").replace("_", "/")
@@ -146,6 +151,33 @@ def _extract_es256(cose_key: dict) -> tuple[str, str]:
 
     uncompressed = b"\x04" + x + y
     return uncompressed.hex(), "es256"
+
+
+def extract_auth_data(attestation_object: bytes | str) -> bytes:
+    """Return the raw authData bytes from a WebAuthn attestation object."""
+    if isinstance(attestation_object, str):
+        attestation_object = _b64url_decode(attestation_object)
+    return _parse_auth_data(attestation_object)
+
+
+def parse_authenticator_data(auth_data: bytes) -> dict:
+    """Parse the fixed 37-byte header of WebAuthn authenticator data.
+
+    Returns rp_id_hash, the UP/UV/BE/BS flags, and the signature counter.
+    BE (backup eligible) set means the credential is a synced passkey rather
+    than a device-bound one.
+    """
+    if len(auth_data) < _AUTHDATA_MIN_LEN:
+        raise ValueError(f"authData too short: {len(auth_data)} bytes")
+    flags = auth_data[32]
+    return {
+        "rp_id_hash": auth_data[:32],
+        "user_present": bool(flags & AUTHDATA_FLAG_UP),
+        "user_verified": bool(flags & AUTHDATA_FLAG_UV),
+        "backup_eligible": bool(flags & AUTHDATA_FLAG_BE),
+        "backup_state": bool(flags & AUTHDATA_FLAG_BS),
+        "sign_count": int.from_bytes(auth_data[33:37], "big"),
+    }
 
 
 # Backwards-compatible alias used by existing tests

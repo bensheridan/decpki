@@ -9,6 +9,12 @@ BFF_STORE_PATH          : SQLite database path (default /tmp/decpki-bff.db);
                           set to ':memory:' for a transient in-memory store
 BUNDLE_PATH             : path to the trust bundle CBOR file
 ENROLMENT_DIR           : enrolment request directory (default /tmp/decpki-enrolments)
+RP_ID                   : WebAuthn relying party ID (default localhost)
+ALLOWED_ORIGINS         : comma-separated origins accepted in clientDataJSON
+                          (default http://localhost:3000,http://127.0.0.1:3000)
+REQUIRE_USER_VERIFICATION: "1" to require the UV flag on login assertions (default 0)
+REQUIRE_DEVICE_BOUND    : "1" to reject synced (backup-eligible) passkeys at
+                          enrolment, allowing only device-bound credentials (default 0)
 """
 import base64
 import hashlib
@@ -27,7 +33,7 @@ from jose import JWTError
 from pydantic import BaseModel
 
 from bundle_cache import BundleCache
-from cose import extract_pubkey
+from cose import extract_auth_data, extract_pubkey, parse_authenticator_data
 from enrolment import DuplicateCredentialError, EnrolmentStore
 from session import SessionStore, SqliteSessionStore, verify_assertion
 
@@ -35,7 +41,13 @@ from session import SessionStore, SqliteSessionStore, verify_assertion
 _THRESHOLD = int(os.environ.get("THRESHOLD", "2"))
 _RP_ID = os.environ.get("RP_ID", "localhost")
 _RP_NAME = os.environ.get("RP_NAME", "DecPKI Prototype")
-_ORIGIN = os.environ.get("ORIGIN", f"http://{_RP_ID}")
+_ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if o.strip()
+]
 
 _store: EnrolmentStore | None = None
 _bundle_cache: BundleCache | None = None
@@ -181,6 +193,9 @@ def submit_registration(body: SubmitRequest):
     if client_data.get("type") != "webauthn.create":
         raise HTTPException(status_code=422, detail="clientDataJSON type must be 'webauthn.create'")
 
+    if client_data.get("origin") not in _ALLOWED_ORIGINS:
+        raise HTTPException(status_code=422, detail="clientDataJSON origin is not an allowed origin.")
+
     recv_challenge = client_data.get("challenge", "")
     if recv_challenge != stored["b64"]:
         raise HTTPException(status_code=422, detail="Challenge mismatch.")
@@ -189,8 +204,21 @@ def submit_registration(body: SubmitRequest):
     try:
         att_bytes = _b64url_decode(attestation_object_b64)
         public_key_hex, algorithm = extract_pubkey(att_bytes)
+        auth_flags = parse_authenticator_data(extract_auth_data(att_bytes))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+    if auth_flags["rp_id_hash"] != hashlib.sha256(_RP_ID.encode()).digest():
+        raise HTTPException(status_code=422, detail="authData rpIdHash does not match this relying party.")
+
+    if not auth_flags["user_present"]:
+        raise HTTPException(status_code=422, detail="authData UP flag not set — user presence is required.")
+
+    if os.environ.get("REQUIRE_DEVICE_BOUND", "0") == "1" and auth_flags["backup_eligible"]:
+        raise HTTPException(
+            status_code=422,
+            detail="Synced (backup-eligible) passkeys are not accepted; use a device-bound credential.",
+        )
 
     credential_id = body.credential.get("id", "")
     if not credential_id:
@@ -212,7 +240,11 @@ def submit_registration(body: SubmitRequest):
             public_key_cose_b64=attestation_object_b64[:100],
             request_type=stored["request_type"],
             existing_did=pending_did if stored["request_type"] == "add_credential" else None,
-            metadata={"user_agent": ""},
+            metadata={
+                "user_agent": "",
+                "backup_eligible": auth_flags["backup_eligible"],
+                "backup_state": auth_flags["backup_state"],
+            },
             algorithm=algorithm,
         )
     except DuplicateCredentialError as e:
@@ -349,6 +381,9 @@ def login_complete(body: LoginCompleteRequest):
         public_key_hex=challenge_entry["public_key_hex"],
         expected_challenge_hex=challenge_hex,
         algorithm=challenge_entry.get("algorithm", "ed25519"),
+        expected_origins=_ALLOWED_ORIGINS,
+        expected_rp_id=_RP_ID,
+        require_uv=os.environ.get("REQUIRE_USER_VERIFICATION", "0") == "1",
     )
     if not ok:
         raise HTTPException(status_code=401, detail="Assertion signature verification failed")

@@ -1,5 +1,6 @@
 """Integration tests for the FIDO2 enrolment BFF endpoints."""
 import base64
+import hashlib
 import json
 import struct
 import tempfile
@@ -19,9 +20,13 @@ def _make_cose_ed25519_key(x: bytes = b"\xab" * 32) -> dict:
     return {1: 1, 3: -8, -1: 6, -2: x}
 
 
-def _make_auth_data(cose_key: dict, credential_id: bytes = b"\x01" * 16) -> bytes:
-    rp_id_hash = b"\x00" * 32
-    flags = 0x41
+def _make_auth_data(
+    cose_key: dict,
+    credential_id: bytes = b"\x01" * 16,
+    flags: int = 0x41,  # AT | UP
+    rp_id: bytes = b"localhost",
+) -> bytes:
+    rp_id_hash = hashlib.sha256(rp_id).digest()
     sign_count = struct.pack(">I", 0)
     aaguid = b"\x00" * 16
     cred_id_len = struct.pack(">H", len(credential_id))
@@ -29,8 +34,13 @@ def _make_auth_data(cose_key: dict, credential_id: bytes = b"\x01" * 16) -> byte
     return rp_id_hash + bytes([flags]) + sign_count + aaguid + cred_id_len + credential_id + cose_bytes
 
 
-def _make_attestation_b64(cose_key: dict, credential_id: bytes = b"\x01" * 16) -> str:
-    auth_data = _make_auth_data(cose_key, credential_id)
+def _make_attestation_b64(
+    cose_key: dict,
+    credential_id: bytes = b"\x01" * 16,
+    flags: int = 0x41,
+    rp_id: bytes = b"localhost",
+) -> str:
+    auth_data = _make_auth_data(cose_key, credential_id, flags=flags, rp_id=rp_id)
     att_obj = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
     return base64.urlsafe_b64encode(att_obj).rstrip(b"=").decode()
 
@@ -60,7 +70,14 @@ def client(tmp_path):
     return TestClient(main_mod.app)
 
 
-def _make_credential(client, pubkey: bytes = b"\xab" * 32, cred_id: bytes = b"\x01" * 16):
+def _make_credential(
+    client,
+    pubkey: bytes = b"\xab" * 32,
+    cred_id: bytes = b"\x01" * 16,
+    origin: str = "http://localhost:3000",
+    flags: int = 0x41,
+    rp_id: bytes = b"localhost",
+):
     start_resp = client.post("/enrolment/start")
     assert start_resp.status_code == 200
     start = start_resp.json()
@@ -68,10 +85,10 @@ def _make_credential(client, pubkey: bytes = b"\xab" * 32, cred_id: bytes = b"\x
     client_data = json.dumps({
         "type": "webauthn.create",
         "challenge": start["challenge"],
-        "origin": "http://localhost:3000",
+        "origin": origin,
     }).encode()
     client_data_b64 = _b64url(client_data)
-    att_b64 = _make_attestation_b64(_make_cose_ed25519_key(pubkey), cred_id)
+    att_b64 = _make_attestation_b64(_make_cose_ed25519_key(pubkey), cred_id, flags=flags, rp_id=rp_id)
 
     return start["pending_did"], {
         "id": _b64url(cred_id),
@@ -184,3 +201,63 @@ def test_list_requests(client):
     resp = client.get("/enrolment/")
     assert resp.status_code == 200
     assert len(resp.json()) >= 1
+
+
+# ── WebAuthn hardening: origin, rpIdHash, flags ────────────────────────────────
+
+def test_submit_wrong_origin_rejected(client):
+    pending_did, credential = _make_credential(client, origin="https://evil.example")
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": pending_did,
+        "credential": credential,
+        "ownership_assertion": None,
+    })
+    assert resp.status_code == 422
+    assert "origin" in resp.json()["detail"]
+
+
+def test_submit_wrong_rp_id_hash_rejected(client):
+    pending_did, credential = _make_credential(client, rp_id=b"evil.example")
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": pending_did,
+        "credential": credential,
+        "ownership_assertion": None,
+    })
+    assert resp.status_code == 422
+    assert "rpIdHash" in resp.json()["detail"]
+
+
+def test_submit_missing_up_flag_rejected(client):
+    # AT set but UP not set
+    pending_did, credential = _make_credential(client, flags=0x40)
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": pending_did,
+        "credential": credential,
+        "ownership_assertion": None,
+    })
+    assert resp.status_code == 422
+    assert "UP flag" in resp.json()["detail"]
+
+
+def test_synced_passkey_rejected_when_device_bound_required(client, monkeypatch):
+    monkeypatch.setenv("REQUIRE_DEVICE_BOUND", "1")
+    # AT | UP | BE | BS — a synced passkey
+    pending_did, credential = _make_credential(client, flags=0x41 | 0x08 | 0x10)
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": pending_did,
+        "credential": credential,
+        "ownership_assertion": None,
+    })
+    assert resp.status_code == 422
+    assert "device-bound" in resp.json()["detail"]
+
+
+def test_synced_passkey_accepted_by_default(client, monkeypatch):
+    monkeypatch.delenv("REQUIRE_DEVICE_BOUND", raising=False)
+    pending_did, credential = _make_credential(client, flags=0x41 | 0x08 | 0x10)
+    resp = client.post("/enrolment/submit", json={
+        "pending_did": pending_did,
+        "credential": credential,
+        "ownership_assertion": None,
+    })
+    assert resp.status_code == 201

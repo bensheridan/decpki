@@ -19,6 +19,24 @@ Clients verify service identities with **zero network calls** — a signed CBOR 
 
 See [decentralized-pki-design.md](decentralized-pki-design.md) for the full design rationale.
 
+## Device binding
+
+The WebAuthn credential itself is hardware-bound: platform authenticators keep the
+private key in the TPM (Windows Hello) or the Secure Enclave (Touch ID on macOS), and
+it cannot be exported. Set `REQUIRE_DEVICE_BOUND=1` on the BFF to reject synced
+(backup-eligible) passkeys at enrolment, so only device-bound credentials are accepted.
+
+The session and refresh tokens issued after login are still bearer tokens, however —
+they are not bound to the device that logged in. **Device Bound Session Credentials
+(DBSC)** is the emerging web standard that closes this gap: the browser generates a
+non-exportable key in the TPM / platform keystore and periodically proves possession
+of it to keep the session alive, making stolen session cookies useless off-device. It
+is currently shipping behind Chrome origin trials and is not yet cross-browser, so this
+prototype does not implement it — but the `/login/refresh` endpoint is the natural
+place to adopt it (or a DPoP-style proof-of-possession scheme) once it stabilises. See
+the [DBSC explainer](https://github.com/w3c/webappsec-dbsc) and
+[Chrome's DBSC documentation](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials).
+
 ## Quickstart
 
 **Requirements**: Python 3.11+, Node.js 18+
