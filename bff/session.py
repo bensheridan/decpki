@@ -31,12 +31,17 @@ def _b64url_decode(s: str) -> bytes:
     return base64.b64decode(s)
 
 
+_DEVICE_CHALLENGE_TTL = 60  # seconds; matches login challenge TTL (research R4)
+_DEVICE_CHALLENGE_PURPOSES = {"login", "refresh", "action"}
+
+
 class SessionStore:
     def __init__(self):
         self._challenges: dict[str, dict] = {}
         self._refresh_tokens: dict[str, dict] = {}
         self._jti_blocklist: set[str] = set()
         self._sessions_by_did: dict[str, set[str]] = {}
+        self._device_challenges: dict[str, dict] = {}
 
     # --- challenge store ---
 
@@ -62,9 +67,37 @@ class SessionStore:
             return None
         return entry
 
+    # --- device challenges (feature 011) ---
+
+    def create_device_challenge(self, purpose: str, device_did: str = "") -> str:
+        challenge_hex = secrets.token_bytes(32).hex()
+        now = int(time.time())
+        self._device_challenges[challenge_hex] = {
+            "purpose": purpose,
+            "device_did": device_did,
+            "issued_at": now,
+            "expires_at": now + _DEVICE_CHALLENGE_TTL,
+        }
+        return challenge_hex
+
+    def consume_device_challenge(self, challenge_hex: str, purpose: str, device_did: str = "") -> bool:
+        """Single-use consume; False when unknown, expired, or purpose/DID mismatched."""
+        entry = self._device_challenges.pop(challenge_hex, None)
+        if entry is None:
+            return False
+        if int(time.time()) > entry["expires_at"]:
+            return False
+        if entry["purpose"] != purpose:
+            return False
+        if entry["device_did"] and entry["device_did"] != device_did:
+            return False
+        return True
+
     # --- session tokens ---
 
-    def issue_session_token(self, did: str, refresh_token_hex: str | None = None) -> tuple[str, int]:
+    def issue_session_token(
+        self, did: str, refresh_token_hex: str | None = None, device_did: str = ""
+    ) -> tuple[str, int]:
         secret = os.environ.get("SESSION_SECRET", _SESSION_SECRET)
         if not secret:
             raise RuntimeError("SESSION_SECRET env var is required")
@@ -79,6 +112,8 @@ class SessionStore:
             "exp": exp,
             "type": "session",
         }
+        if device_did:
+            payload["dev"] = device_did
         token = jwt.encode(payload, secret, algorithm=_ALGORITHM)
         if refresh_token_hex and refresh_token_hex in self._refresh_tokens:
             self._refresh_tokens[refresh_token_hex]["last_jti"] = jti
@@ -90,7 +125,7 @@ class SessionStore:
 
     # --- refresh tokens ---
 
-    def issue_refresh_token(self, did: str) -> tuple[str, int]:
+    def issue_refresh_token(self, did: str, device_did: str = "") -> tuple[str, int]:
         raw = secrets.token_bytes(32)
         token = raw.hex()
         now = int(time.time())
@@ -101,6 +136,7 @@ class SessionStore:
             "issued_at": now,
             "expires_at": exp,
             "last_jti": "",
+            "device_did": device_did,
         }
         if did not in self._sessions_by_did:
             self._sessions_by_did[did] = set()
@@ -139,6 +175,7 @@ class SessionStore:
                 "issued_at": entry["issued_at"],
                 "expires_at": entry["expires_at"],
                 "last_jti": entry.get("last_jti", ""),
+                "device_did": entry.get("device_did", ""),
             })
         return result
 
@@ -197,7 +234,20 @@ class SqliteSessionStore:
                     added_at     INTEGER NOT NULL,
                     original_exp INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS device_challenges (
+                    challenge_hex TEXT PRIMARY KEY,
+                    purpose       TEXT NOT NULL,
+                    device_did    TEXT NOT NULL DEFAULT '',
+                    issued_at     INTEGER NOT NULL,
+                    expires_at    INTEGER NOT NULL
+                );
             """)
+            # Additive migration for databases created before feature 011.
+            cols = [r[1] for r in self._conn.execute("PRAGMA table_info(refresh_tokens)")]
+            if "device_did" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE refresh_tokens ADD COLUMN device_did TEXT NOT NULL DEFAULT ''"
+                )
 
     def _prune_expired(self):
         now = int(time.time())
@@ -205,6 +255,7 @@ class SqliteSessionStore:
             self._conn.execute("DELETE FROM challenges WHERE expires_at < ?", (now,))
             self._conn.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (now,))
             self._conn.execute("DELETE FROM jti_blocklist WHERE original_exp < ?", (now,))
+            self._conn.execute("DELETE FROM device_challenges WHERE expires_at < ?", (now,))
 
     # ── challenge store ───────────────────────────────────────────────────────
 
@@ -242,9 +293,45 @@ class SqliteSessionStore:
             "expires_at": expires_at,
         }
 
+    # ── device challenges (feature 011) ──────────────────────────────────────
+
+    def create_device_challenge(self, purpose: str, device_did: str = "") -> str:
+        challenge_hex = secrets.token_bytes(32).hex()
+        now = int(time.time())
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO device_challenges VALUES (?,?,?,?,?)",
+                (challenge_hex, purpose, device_did, now, now + _DEVICE_CHALLENGE_TTL),
+            )
+        return challenge_hex
+
+    def consume_device_challenge(self, challenge_hex: str, purpose: str, device_did: str = "") -> bool:
+        """Single-use consume; False when unknown, expired, or purpose/DID mismatched."""
+        now = int(time.time())
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT purpose, device_did, expires_at FROM device_challenges WHERE challenge_hex = ?",
+                (challenge_hex,),
+            ).fetchone()
+            if row is None:
+                return False
+            self._conn.execute(
+                "DELETE FROM device_challenges WHERE challenge_hex = ?", (challenge_hex,)
+            )
+        row_purpose, bound_did, expires_at = row
+        if now > expires_at:
+            return False
+        if row_purpose != purpose:
+            return False
+        if bound_did and bound_did != device_did:
+            return False
+        return True
+
     # ── session tokens ────────────────────────────────────────────────────────
 
-    def issue_session_token(self, did: str, refresh_token_hex: str | None = None) -> tuple[str, int]:
+    def issue_session_token(
+        self, did: str, refresh_token_hex: str | None = None, device_did: str = ""
+    ) -> tuple[str, int]:
         secret = os.environ.get("SESSION_SECRET", _SESSION_SECRET)
         if not secret:
             raise RuntimeError("SESSION_SECRET env var is required")
@@ -253,6 +340,8 @@ class SqliteSessionStore:
         exp = now + lifetime
         jti = str(uuid.uuid4())
         payload = {"sub": did, "jti": jti, "iat": now, "exp": exp, "type": "session"}
+        if device_did:
+            payload["dev"] = device_did
         token = jwt.encode(payload, secret, algorithm=_ALGORITHM)
         if refresh_token_hex:
             with self._lock, self._conn:
@@ -268,7 +357,7 @@ class SqliteSessionStore:
 
     # ── refresh tokens ────────────────────────────────────────────────────────
 
-    def issue_refresh_token(self, did: str) -> tuple[str, int]:
+    def issue_refresh_token(self, did: str, device_did: str = "") -> tuple[str, int]:
         raw = secrets.token_bytes(32)
         token = raw.hex()
         now = int(time.time())
@@ -276,8 +365,9 @@ class SqliteSessionStore:
         exp = now + lifetime
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO refresh_tokens VALUES (?,?,?,?,?)",
-                (token, did, now, exp, ""),
+                "INSERT INTO refresh_tokens (token_hex, did, issued_at, expires_at, last_jti, device_did) "
+                "VALUES (?,?,?,?,?,?)",
+                (token, did, now, exp, "", device_did),
             )
         return token, exp
 
@@ -285,15 +375,21 @@ class SqliteSessionStore:
         now = int(time.time())
         with self._lock:
             row = self._conn.execute(
-                "SELECT did, issued_at, expires_at, last_jti FROM refresh_tokens WHERE token_hex = ?",
+                "SELECT did, issued_at, expires_at, last_jti, device_did FROM refresh_tokens WHERE token_hex = ?",
                 (token,),
             ).fetchone()
         if row is None:
             return None
-        did, issued_at, expires_at, last_jti = row
+        did, issued_at, expires_at, last_jti, device_did = row
         if now > expires_at:
             return None
-        return {"did": did, "issued_at": issued_at, "expires_at": expires_at, "last_jti": last_jti}
+        return {
+            "did": did,
+            "issued_at": issued_at,
+            "expires_at": expires_at,
+            "last_jti": last_jti,
+            "device_did": device_did,
+        }
 
     def revoke_refresh_token(self, token: str):
         with self._lock, self._conn:
@@ -315,7 +411,7 @@ class SqliteSessionStore:
         now = int(time.time())
         with self._lock:
             rows = self._conn.execute(
-                "SELECT token_hex, issued_at, expires_at, last_jti FROM refresh_tokens "
+                "SELECT token_hex, issued_at, expires_at, last_jti, device_did FROM refresh_tokens "
                 "WHERE did = ? AND expires_at > ?",
                 (did, now),
             ).fetchall()
@@ -326,6 +422,7 @@ class SqliteSessionStore:
                 "issued_at": r[1],
                 "expires_at": r[2],
                 "last_jti": r[3],
+                "device_did": r[4],
             }
             for r in rows
         ]

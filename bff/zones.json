@@ -1,0 +1,4 @@
+{
+  "HighSecurityZone": ["Override Door", "View Cardholder PII", "Configure Access Groups"],
+  "LowSecurityZone": ["View Cardholder PII"]
+}

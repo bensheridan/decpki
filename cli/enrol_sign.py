@@ -67,7 +67,14 @@ def enrol_sign(request_path, validator_path):
 @click.option("--threshold", default=2, type=int, help="Minimum signatures required")
 @click.option("--log", "log_path", default="identity_log.json", help="Identity log path")
 @click.option("--validator", "validator_paths", multiple=True, help="Validator key file (repeat to provide multiple; overrides automatic lookup)")
-def enrol_promote(request_path, threshold, log_path, validator_paths):
+@click.option(
+    "--meta",
+    "meta_pairs",
+    multiple=True,
+    help="Extra metadata key=value recorded on the identity (repeatable; e.g. zone=HighSecurityZone). "
+    "Applied by the promoting validator operator — this is the attestation point for device facts.",
+)
+def enrol_promote(request_path, threshold, log_path, validator_paths, meta_pairs):
     """Promote a fully co-signed enrolment request to the identity ledger."""
     path = Path(request_path)
     if not path.exists():
@@ -121,13 +128,24 @@ def enrol_promote(request_path, threshold, log_path, validator_paths):
         click.echo(f"Error: only {len(valid_sigs)} of {threshold} signatures are valid.", err=True)
         raise SystemExit(3)
 
+    # Record metadata: request-carried facts (e.g. device key_kind / hardware_bound,
+    # derived at enrolment) merged with promoter-supplied --meta (e.g. zone).
+    metadata = {"credential_id": req.get("credential_id", ""), "enrolment_id": req["id"]}
+    metadata.update(req.get("metadata", {}) or {})
+    for pair in meta_pairs:
+        if "=" not in pair:
+            click.echo(f"Error: --meta must be key=value, got: {pair}", err=True)
+            raise SystemExit(1)
+        key, value = pair.split("=", 1)
+        metadata[key] = value
+
     log = IdentityLog.load(log_path) if Path(log_path).exists() else IdentityLog.empty()
     record = IdentityRecord(
         did=req["did"],
         public_key=bytes.fromhex(req["public_key_hex"]),
         issued_at=log.next_block,
         issued_by=valid_sigs,
-        metadata={"credential_id": req.get("credential_id", ""), "enrolment_id": req["id"]},
+        metadata=metadata,
     )
     try:
         log.add(record)

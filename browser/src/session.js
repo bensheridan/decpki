@@ -27,7 +27,13 @@ export class DecPKISession {
    * @param {{ bffBaseUrl: string }} opts  bffBaseUrl must end without a trailing slash,
    *   e.g. 'http://localhost:8000/login'
    */
-  constructor({ bffBaseUrl }) {
+  /**
+   * @param {{ bffBaseUrl: string, device?: import('./device.js').DecPKIDevice }} opts
+   *   device: optional DecPKIDevice; when provided, its proof is attached to login,
+   *   refresh, and (via proveFor) privileged actions — required when the BFF runs
+   *   with DEVICE_BINDING_MODE=required|hardware.
+   */
+  constructor({ bffBaseUrl, device = null }) {
     if (!bffBaseUrl) throw new Error('bffBaseUrl is required');
     const url = new URL(bffBaseUrl);
     if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
@@ -35,6 +41,7 @@ export class DecPKISession {
     }
     this._base = bffBaseUrl.replace(/\/$/, '');
     this._refreshTimer = null;
+    this._device = device;
   }
 
   // ── public API ─────────────────────────────────────────────────────────────
@@ -70,13 +77,17 @@ export class DecPKISession {
       throw new LoginFailedError(`WebAuthn assertion failed: ${e.name}: ${e.message}`);
     }
 
-    // 3. Submit assertion to BFF
+    // 3. Submit assertion to BFF (with a device proof when a device is configured)
+    let deviceProof = null;
+    if (this._device) {
+      deviceProof = await this._device.proveFor('login');
+    }
     let completeResp;
     try {
       const r = await fetch(`${this._base}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ did, assertion }),
+        body: JSON.stringify({ did, assertion, device_proof: deviceProof }),
       });
       if (r.status === 404) throw new DIDNotFoundError();
       if (!r.ok) {
@@ -105,12 +116,16 @@ export class DecPKISession {
     const refreshToken = localStorage.getItem(LS_REFRESH);
     if (!refreshToken) throw new SessionExpiredError();
 
+    let deviceProof = null;
+    if (this._device) {
+      deviceProof = await this._device.proveFor('refresh');
+    }
     let resp;
     try {
       const r = await fetch(`${this._base}/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        body: JSON.stringify({ refresh_token: refreshToken, device_proof: deviceProof }),
       });
       if (!r.ok) {
         this._clearTokens();

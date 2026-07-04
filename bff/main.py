@@ -18,6 +18,11 @@ ALLOWED_ORIGINS         : comma-separated origins accepted in clientDataJSON
 REQUIRE_USER_VERIFICATION: "1" to require the UV flag on login assertions (default 0)
 REQUIRE_DEVICE_BOUND    : "1" to reject synced (backup-eligible) passkeys at
                           enrolment, allowing only device-bound credentials (default 0)
+DEVICE_BINDING_MODE     : device-bound sessions (feature 011): "off" (default, current
+                          behaviour), "required" (login/refresh/privileged actions need
+                          a proof from an enrolled device), or "hardware" (additionally
+                          the device must be enrolled hardware_bound with a WebAuthn
+                          platform credential). Zone→privilege policy lives in zones.json.
 """
 import base64
 import hashlib
@@ -35,6 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from jose import JWTError
 from pydantic import BaseModel
 
+import device as device_policy
 from bundle_cache import BundleCache
 from cose import extract_auth_data, extract_pubkey, parse_authenticator_data
 from enrolment import DuplicateCredentialError, EnrolmentStore
@@ -96,10 +102,42 @@ def root():
 
 
 @app.post("/enrolment/start")
-def start_registration(did: str | None = Query(default=None)):
-    """Begin a WebAuthn registration ceremony."""
+def start_registration(did: str | None = Query(default=None), kind: str | None = Query(default=None)):
+    """Begin a WebAuthn registration ceremony (kind=device begins device enrolment)."""
     raw_challenge = secrets.token_bytes(32)
     challenge_b64 = _b64url(raw_challenge)
+
+    if kind == "device":
+        # Device enrolment (feature 011): the device DID is its own identity; the
+        # WebAuthn options below serve the hardware path (platform authenticator,
+        # UV required). The software path ignores them and submits a raw pubkey.
+        pending_did = f"did:local:device-{uuid.uuid4()}"
+        _challenges[pending_did] = {
+            "raw": raw_challenge,
+            "b64": challenge_b64,
+            "pending_did": pending_did,
+            "request_type": "device",
+        }
+        return {
+            "challenge": challenge_b64,
+            "rp": {"name": _RP_NAME, "id": _RP_ID},
+            "user": {
+                "id": _b64url(pending_did.encode()),
+                "name": "device",
+                "displayName": "Device",
+            },
+            "pubKeyCredParams": [{"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -7}],
+            "authenticatorSelection": {
+                "authenticatorAttachment": "platform",
+                "residentKey": "discouraged",
+                "userVerification": "required",
+            },
+            "timeout": 60000,
+            "attestation": "none",
+            "request_kind": "device",
+            "request_type": "device",
+            "pending_did": pending_did,
+        }
 
     if did is not None:
         req = _store.get(did) if _store else None
@@ -178,8 +216,100 @@ def start_registration(did: str | None = Query(default=None)):
 
 class SubmitRequest(BaseModel):
     pending_did: str
-    credential: dict[str, Any]
+    credential: dict[str, Any] | None = None
     ownership_assertion: dict[str, Any] | None = None
+    # Device enrolment (feature 011) — software-key path
+    public_key_hex: str | None = None
+    algorithm: str | None = None
+    zone_hint: str | None = None
+
+
+def _submit_device_enrolment(body: SubmitRequest, stored: dict):
+    """Device enrolment (feature 011): software path (raw pubkey) or hardware path
+    (platform WebAuthn credential, BE must be 0). hardware_bound is derived here,
+    never asserted by the device at runtime."""
+    if body.credential is not None:
+        # Hardware path — a platform-authenticator credential for the device.
+        client_data_json_b64 = body.credential.get("response", {}).get("clientDataJSON", "")
+        try:
+            client_data = json.loads(_b64url_decode(client_data_json_b64))
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid clientDataJSON: {e}")
+        if client_data.get("type") != "webauthn.create":
+            raise HTTPException(status_code=422, detail="clientDataJSON type must be 'webauthn.create'")
+        if client_data.get("origin") not in _ALLOWED_ORIGINS:
+            raise HTTPException(status_code=422, detail="clientDataJSON origin is not an allowed origin.")
+        if client_data.get("challenge", "") != stored["b64"]:
+            raise HTTPException(status_code=422, detail="Challenge mismatch.")
+
+        attestation_object_b64 = body.credential.get("response", {}).get("attestationObject", "")
+        try:
+            att_bytes = _b64url_decode(attestation_object_b64)
+            public_key_hex, algorithm = extract_pubkey(att_bytes)
+            auth_flags = parse_authenticator_data(extract_auth_data(att_bytes))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if auth_flags["rp_id_hash"] != hashlib.sha256(_RP_ID.encode()).digest():
+            raise HTTPException(status_code=422, detail="authData rpIdHash does not match this relying party.")
+        if not auth_flags["user_present"]:
+            raise HTTPException(status_code=422, detail="authData UP flag not set — user presence is required.")
+        if auth_flags["backup_eligible"]:
+            raise HTTPException(
+                status_code=422,
+                detail="synced credential not accepted for device enrolment",
+            )
+        credential_id = body.credential.get("id", "")
+        if not credential_id:
+            raise HTTPException(status_code=422, detail="Missing credential id.")
+        key_kind = "webauthn"
+        hardware_bound = True
+    else:
+        # Software path — non-extractable WebCrypto key; silent proofs, never hardware-bound.
+        public_key_hex = (body.public_key_hex or "").lower()
+        algorithm = body.algorithm or "ed25519"
+        if algorithm not in ("ed25519", "es256"):
+            raise HTTPException(status_code=422, detail=f"Unsupported device key algorithm: {algorithm}")
+        expected_len = 64 if algorithm == "ed25519" else 130
+        try:
+            bytes.fromhex(public_key_hex)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="public_key_hex is not valid hex.")
+        if len(public_key_hex) != expected_len:
+            raise HTTPException(
+                status_code=422,
+                detail=f"public_key_hex must be {expected_len} hex chars for {algorithm}.",
+            )
+        credential_id = f"device-key:{public_key_hex[:32]}"
+        key_kind = "software"
+        hardware_bound = False
+
+    try:
+        req = _store.create(
+            did=stored["pending_did"],
+            public_key_hex=public_key_hex,
+            credential_id=credential_id,
+            request_type="device",
+            metadata={
+                "type": "device",
+                "key_kind": key_kind,
+                "hardware_bound": hardware_bound,
+                "zone_hint": body.zone_hint or "",
+            },
+            algorithm=algorithm,
+        )
+    except DuplicateCredentialError:
+        raise HTTPException(status_code=409, detail="Credential ID already registered.")
+
+    return {
+        "request_id": req.id,
+        "did": req.did,
+        "status": req.status,
+        "signatures_collected": len(req.signatures),
+        "threshold": req.threshold,
+        "expires_at": req.expires_at,
+        "key_kind": key_kind,
+        "hardware_bound": hardware_bound,
+    }
 
 
 @app.post("/enrolment/submit", status_code=201)
@@ -189,6 +319,12 @@ def submit_registration(body: SubmitRequest):
     stored = _challenges.pop(pending_did, None)
     if stored is None:
         raise HTTPException(status_code=422, detail="Unknown or expired challenge for this DID.")
+
+    if stored["request_type"] == "device":
+        return _submit_device_enrolment(body, stored)
+
+    if body.credential is None:
+        raise HTTPException(status_code=422, detail="Missing credential.")
 
     client_data_json_b64 = (
         body.credential.get("response", {}).get("clientDataJSON", "")
@@ -341,10 +477,33 @@ class LoginStartRequest(BaseModel):
 class LoginCompleteRequest(BaseModel):
     did: str
     assertion: dict[str, Any]
+    device_proof: dict[str, Any] | None = None
 
 
 class LoginRefreshRequest(BaseModel):
     refresh_token: str
+    device_proof: dict[str, Any] | None = None
+
+
+class DeviceChallengeRequest(BaseModel):
+    purpose: str
+    device_did: str | None = None
+
+
+def _device_error_status(reason: str) -> int:
+    """Contract mapping: crypto/replay failures are 401; policy failures are 403."""
+    if reason in (device_policy.REASON_INVALID_PROOF, device_policy.REASON_CHALLENGE_USED):
+        return 401
+    return 403
+
+
+@app.post("/device/challenge")
+def device_challenge(body: DeviceChallengeRequest):
+    """Issue a single-use, 60s device challenge for login/refresh/action proofs."""
+    if body.purpose not in ("login", "refresh", "action"):
+        raise HTTPException(status_code=422, detail=f"Unknown challenge purpose: {body.purpose}")
+    challenge_hex = _session_store.create_device_challenge(body.purpose, body.device_did or "")
+    return {"challenge": challenge_hex, "expires_at": int(time.time()) + 60}
 
 
 class LoginLogoutRequest(BaseModel):
@@ -414,8 +573,21 @@ def login_complete(body: LoginCompleteRequest):
     if not _bundle_cache.is_did_active(body.did):
         raise HTTPException(status_code=401, detail="DID not active in trust bundle")
 
-    refresh_token, refresh_exp = _session_store.issue_refresh_token(body.did)
-    session_token, exp = _session_store.issue_session_token(body.did, refresh_token_hex=refresh_token)
+    # Device binding (feature 011): under required/hardware modes the login must
+    # also prove possession of an enrolled device key; the session records the device.
+    mode = device_policy.get_mode()
+    device_ok, device_reason, device_did = device_policy.verify_device_proof(
+        _bundle_cache, _session_store, body.device_proof, "login", None, mode,
+        _ALLOWED_ORIGINS, _RP_ID,
+    )
+    if not device_ok:
+        print(f"[device] login DENY did={body.did} reason={device_reason}", flush=True)
+        raise HTTPException(status_code=_device_error_status(device_reason), detail=device_reason)
+
+    refresh_token, refresh_exp = _session_store.issue_refresh_token(body.did, device_did=device_did)
+    session_token, exp = _session_store.issue_session_token(
+        body.did, refresh_token_hex=refresh_token, device_did=device_did
+    )
 
     return {
         "session_token": session_token,
@@ -423,6 +595,7 @@ def login_complete(body: LoginCompleteRequest):
         "did": body.did,
         "expires_at": exp,
         "refresh_expires_at": refresh_exp,
+        "device_did": device_did,
     }
 
 
@@ -452,7 +625,26 @@ def login_refresh(body: LoginRefreshRequest):
         raise HTTPException(status_code=401, detail="Refresh token not found or expired")
     if not _bundle_cache.is_did_active(entry["did"]):
         raise HTTPException(status_code=401, detail="DID not active in trust bundle")
-    session_token, exp = _session_store.issue_session_token(entry["did"], refresh_token_hex=body.refresh_token)
+
+    # Device binding (feature 011): refresh must re-prove possession of the SAME
+    # device the session was minted on; legacy device-less sessions fail closed
+    # under binding modes (FR-015).
+    mode = device_policy.get_mode()
+    session_device = entry.get("device_did", "")
+    if mode != device_policy.MODE_OFF:
+        if not session_device:
+            raise HTTPException(status_code=403, detail=device_policy.REASON_PROOF_REQUIRED)
+        device_ok, device_reason, _ = device_policy.verify_device_proof(
+            _bundle_cache, _session_store, body.device_proof, "refresh", session_device,
+            mode, _ALLOWED_ORIGINS, _RP_ID,
+        )
+        if not device_ok:
+            print(f"[device] refresh DENY did={entry['did']} reason={device_reason}", flush=True)
+            raise HTTPException(status_code=_device_error_status(device_reason), detail=device_reason)
+
+    session_token, exp = _session_store.issue_session_token(
+        entry["did"], refresh_token_hex=body.refresh_token, device_did=session_device
+    )
     return {"session_token": session_token, "did": entry["did"], "expires_at": exp}
 
 
@@ -478,11 +670,89 @@ def api_me(authorization: str | None = Header(default=None)):
     if _session_store.is_jti_revoked(payload["jti"]):
         raise HTTPException(status_code=401, detail="Session has been revoked")
     did = payload["sub"]
+
+    # Display-only device block (feature 011), resolved fresh from the bundle.
+    device_info = None
+    session_device = payload.get("dev", "")
+    if session_device:
+        record = device_policy.get_device_record(_bundle_cache, session_device)
+        device_info = {
+            "device_did": session_device,
+            "zone": record["zone"] if record else None,
+            "hardware_bound": record["hardware_bound"] if record else None,
+        }
+
     return {
         "did": did,
         "issued_at": payload["iat"],
         "expires_at": payload["exp"],
         "message": f"Hello, {did}",
+        "device": device_info,
+    }
+
+
+# ── Privilege-gated action (Feature 011) ──────────────────────────────────────
+
+class PrivilegedActionRequest(BaseModel):
+    required_privilege: str
+    device_proof: dict[str, Any] | None = None
+
+
+@app.post("/api/privileged-action")
+def api_privileged_action(body: PrivilegedActionRequest, authorization: str | None = Header(default=None)):
+    """Perform a privilege-gated action: session + per-request device proof +
+    device zone must grant the privilege (checks in contract order)."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
+    token = authorization[len("Bearer "):]
+    try:
+        payload = _session_store.verify_session_token(token)
+    except JWTError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    if _session_store.is_jti_revoked(payload["jti"]):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+
+    if body.required_privilege not in device_policy.all_known_privileges():
+        raise HTTPException(status_code=400, detail=f"Unknown privilege: {body.required_privilege}")
+
+    did = payload["sub"]
+    session_device = payload.get("dev", "")
+    mode = device_policy.get_mode()
+
+    # Per-request device proof (FR-018): the proof must come from the session's device.
+    if mode != device_policy.MODE_OFF:
+        if not session_device:
+            print(f"[device] action DENY did={did} reason={device_policy.REASON_PROOF_REQUIRED}", flush=True)
+            raise HTTPException(status_code=403, detail=device_policy.REASON_PROOF_REQUIRED)
+        device_ok, device_reason, _ = device_policy.verify_device_proof(
+            _bundle_cache, _session_store, body.device_proof, "action", session_device,
+            mode, _ALLOWED_ORIGINS, _RP_ID,
+        )
+        if not device_ok:
+            print(f"[device] action DENY did={did} device={session_device} reason={device_reason}", flush=True)
+            raise HTTPException(status_code=_device_error_status(device_reason), detail=device_reason)
+
+    # Zone → privileges, fresh from bundle metadata + zones.json (FR-011).
+    record = device_policy.get_device_record(_bundle_cache, session_device) if session_device else None
+    zone = record["zone"] if record else None
+    granted = device_policy.resolve_privileges(zone)
+    allowed = body.required_privilege in granted
+
+    print(
+        f"[device] action {'ALLOW' if allowed else 'DENY'} did={did} device={session_device} "
+        f"zone={zone} privilege={body.required_privilege}"
+        + ("" if allowed else f" reason={device_policy.REASON_PRIVILEGE_DENIED}"),
+        flush=True,
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail=device_policy.REASON_PRIVILEGE_DENIED)
+
+    return {
+        "ok": True,
+        "did": did,
+        "device_did": session_device,
+        "zone": zone,
+        "privilege": body.required_privilege,
     }
 
 

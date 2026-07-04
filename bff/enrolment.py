@@ -26,7 +26,7 @@ class EnrolmentRequest:
     public_key_hex: str
     public_key_cose_b64: str
     credential_id: str
-    request_type: Literal["new", "add_credential"]
+    request_type: Literal["new", "add_credential", "device"]
     existing_did: str | None
     submitted_at: int
     expires_at: int

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DecPKI — Device Identity Demo</title>
+  <script type="importmap">
+    { "imports": { "@simplewebauthn/browser": "/npm/@simplewebauthn/browser/dist/bundle/index.js" } }
+  </script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 40px auto; padding: 0 16px; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.05rem; margin-top: 28px; }
+    label { display: block; margin-top: 12px; font-size: 0.85rem; color: #555; }
+    input, select { width: 100%; box-sizing: border-box; padding: 8px; font-size: 1rem; margin-top: 4px; }
+    .btn-row { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+    button { padding: 8px 16px; font-size: 0.9rem; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .status { margin-top: 16px; padding: 12px; background: #f5f5f5; border-radius: 4px; font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; min-height: 40px; }
+    .status.error { background: #fff0f0; color: #c00; }
+    .status.ok { background: #f0fff0; }
+    nav { margin-bottom: 24px; font-size: 0.85rem; }
+    nav a { margin-right: 12px; }
+    .hint { font-size: 0.8rem; color: #777; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/index.html">Home</a>
+    <a href="/register.html">Register</a>
+    <a href="/login.html">Login</a>
+    <a href="/device.html">Device</a>
+    <a href="/sessions.html">Sessions</a>
+  </nav>
+  <h1>Device Identity &amp; Device-Bound Sessions</h1>
+  <p class="hint">Requires the BFF running with <code>DEVICE_BINDING_MODE=required</code> (software key)
+    or <code>hardware</code> (platform authenticator). After enrolling, promote the device with
+    <code>scripts/enrol-device.sh &lt;request-id&gt; --zone HighSecurityZone</code>.</p>
+
+  <h2>1. Enroll this device</h2>
+  <label for="kind">Key kind</label>
+  <select id="kind">
+    <option value="software">software (silent, non-extractable WebCrypto key)</option>
+    <option value="hardware">hardware (platform authenticator, gesture per proof)</option>
+  </select>
+  <div class="btn-row">
+    <button id="btnEnroll">Enroll Device</button>
+    <button id="btnLoadDevice">Load Saved Device</button>
+  </div>
+  <div id="enrollStatus" class="status">No device enrolled yet.</div>
+
+  <h2>2. Device-bound login</h2>
+  <label for="didInput">User DID (from registration)</label>
+  <input type="text" id="didInput" placeholder="did:local:…">
+  <div class="btn-row">
+    <button id="btnLogin">Log In (with device proof)</button>
+    <button id="btnMe" disabled>GET /api/me</button>
+  </div>
+  <div id="loginStatus" class="status">Enroll a device and enter your user DID.</div>
+
+  <h2>3. Privileged action</h2>
+  <label for="privilege">Required privilege</label>
+  <select id="privilege">
+    <option>Override Door</option>
+    <option>View Cardholder PII</option>
+    <option>Configure Access Groups</option>
+  </select>
+  <div class="btn-row">
+    <button id="btnAction" disabled>Attempt Action (with device proof)</button>
+  </div>
+  <div id="actionStatus" class="status">Log in first.</div>
+
+  <script type="module">
+    import { DecPKIDevice } from '/src/device.js';
+    import { DecPKISession } from '/src/session.js';
+
+    const BFF = 'http://localhost:8000';
+    const device = new DecPKIDevice({ bffBaseUrl: BFF });
+    const session = new DecPKISession({ bffBaseUrl: `${BFF}/login`, device });
+
+    const $ = (id) => document.getElementById(id);
+    const set = (el, msg, cls = '') => { el.className = `status ${cls}`; el.textContent = msg; };
+
+    $('btnEnroll').addEventListener('click', async () => {
+      set($('enrollStatus'), 'Enrolling…');
+      try {
+        const r = await device.enroll({ kind: $('kind').value });
+        set($('enrollStatus'),
+          `Enrolled device: ${r.deviceDid}\nkey_kind=${r.keyKind} hardware_bound=${r.hardwareBound}\n\n` +
+          `Now promote it:\n  scripts/enrol-device.sh ${r.requestId} --zone HighSecurityZone`, 'ok');
+      } catch (e) { set($('enrollStatus'), `Enrolment failed: ${e.message}`, 'error'); }
+    });
+
+    $('btnLoadDevice').addEventListener('click', async () => {
+      const ok = await device.load();
+      set($('enrollStatus'), ok ? `Loaded device ${device.deviceDid} (${device.kind})` : 'No saved device.', ok ? 'ok' : 'error');
+    });
+
+    $('btnLogin').addEventListener('click', async () => {
+      const did = $('didInput').value.trim();
+      if (!did) { set($('loginStatus'), 'Enter your user DID.', 'error'); return; }
+      if (!device.deviceDid) { set($('loginStatus'), 'Enroll or load a device first.', 'error'); return; }
+      set($('loginStatus'), 'Logging in with device proof…');
+      try {
+        const r = await session.login(did);
+        set($('loginStatus'), `Logged in as ${r.did}\nbound to device ${device.deviceDid}`, 'ok');
+        $('btnMe').disabled = false;
+        $('btnAction').disabled = false;
+      } catch (e) { set($('loginStatus'), `Login failed: ${e.message}`, 'error'); }
+    });
+
+    $('btnMe').addEventListener('click', async () => {
+      const token = await session.getToken();
+      const r = await fetch(`${BFF}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+      const body = await r.json();
+      set($('loginStatus'), JSON.stringify(body, null, 2), r.ok ? 'ok' : 'error');
+    });
+
+    $('btnAction').addEventListener('click', async () => {
+      const token = await session.getToken();
+      set($('actionStatus'), 'Proving device + requesting action…');
+      try {
+        const proof = await device.proveFor('action');
+        const r = await fetch(`${BFF}/api/privileged-action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ required_privilege: $('privilege').value, device_proof: proof }),
+        });
+        const body = await r.json();
+        set($('actionStatus'),
+          r.ok ? `ALLOWED: ${JSON.stringify(body)}` : `DENIED (${r.status}): ${body.detail || body.error}`,
+          r.ok ? 'ok' : 'error');
+      } catch (e) { set($('actionStatus'), `Action failed: ${e.message}`, 'error'); }
+    });
+  </script>
+</body>
+</html>

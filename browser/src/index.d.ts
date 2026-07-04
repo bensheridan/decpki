@@ -55,3 +55,37 @@ export declare class DecPKIClient {
   requestSync(): Promise<void>;
   destroy(): void;
 }
+
+// ── Device identity & device-bound sessions (feature 011) ──────────────────────
+
+export type DeviceKeyKind = 'software' | 'webauthn';
+export type DeviceProofPurpose = 'login' | 'refresh' | 'action';
+
+export interface DeviceProof {
+  device_did: string;
+  challenge: string;
+  kind: 'sig' | 'webauthn';
+  payload: Record<string, string>;
+}
+
+export interface DeviceEnrolResult {
+  requestId: string;
+  deviceDid: string;
+  keyKind: DeviceKeyKind;
+  hardwareBound: boolean;
+}
+
+export declare class DeviceError extends Error {}
+
+export declare class DecPKIDevice {
+  constructor(config: { bffBaseUrl: string });
+  readonly deviceDid: string | null;
+  readonly kind: DeviceKeyKind | null;
+
+  /** Enroll this device; kind 'software' (silent) or 'hardware' (platform authenticator). */
+  enroll(opts?: { kind?: 'software' | 'hardware' }): Promise<DeviceEnrolResult>;
+  /** Restore a previously enrolled device key from storage. */
+  load(): Promise<boolean>;
+  /** Produce a proof-of-possession for the given purpose. */
+  proveFor(purpose: DeviceProofPurpose): Promise<DeviceProof>;
+}

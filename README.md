@@ -54,6 +54,41 @@ place to adopt it (or a DPoP-style proof-of-possession scheme) once it stabilise
 the [DBSC explainer](https://github.com/w3c/webappsec-dbsc) and
 [Chrome's DBSC documentation](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials).
 
+## Device identity (feature 011)
+
+Devices are enrolled as **first-class identities in the trust bundle** — their own DID
+plus a device key — through the same validator quorum that co-signs user identities. The
+enrolment records two validator-attested facts in the record metadata: the device's
+**zone** (a policy label) and whether its key is **hardware-bound**. There is no separate
+device registry: the quorum-signed bundle is the single source of device truth, verified
+offline like any other identity.
+
+Sessions then **bind to the enrolled device**. Set `DEVICE_BINDING_MODE` on the BFF:
+
+- `off` (default) — current behaviour, unchanged.
+- `required` — login, refresh, and privilege-gated actions each require a fresh
+  proof-of-possession of an enrolled device key. The client holds a non-extractable
+  WebCrypto key (silent proofs). A session minted on device A cannot be refreshed or used
+  for a privileged action from device B, even with copied tokens — so stolen bearer tokens
+  are useless off-device.
+- `hardware` — as `required`, but the device must be enrolled `hardware_bound` and prove
+  possession via a platform authenticator (TPM / Secure Enclave), so each proof carries a
+  user-verification gesture.
+
+Privilege-gated actions (`POST /api/privileged-action`) resolve the device's zone →
+privileges fresh from the bundle on every request (zone→privilege map in
+[`bff/zones.json`](bff/zones.json)), so a re-published zone change or a quorum revocation
+takes effect on the next request, fail closed when the bundle expires. Enroll a device
+from the [device demo page](browser/demo/device.html) and promote it with
+`scripts/enrol-device.sh <request-id> --zone <ZoneName>`. Full spec, plan, and validation
+walkthrough live in [specs/011-device-identity/](specs/011-device-identity/).
+
+This is the productionised, decentralized form of the mTLS/TPM workstation-identity POC
+(`device-id-poc`): the same "credential must match the claim" and hardware-origin-gating
+lessons, but with device identity anchored in the quorum-signed bundle rather than a local
+certificate registry, and no mTLS dependency. When DBSC(E) matures it slots in where the
+software-key proof flow sits today.
+
 ## Quickstart
 
 **Requirements**: Python 3.11+, Node.js 18+
