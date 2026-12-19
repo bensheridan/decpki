@@ -33,6 +33,13 @@ signatures from pinned keys (deduplicated per validator) toward the quorum thres
 - **Browser SDK**: pass `trustedValidatorKeys: ["<hex>", ...]` to the `DecPKIClient`
   config; the service worker enforces it on every bundle sync
 
+The quorum threshold is also read from the bundle, so a forged bundle could declare
+`threshold: 0` and carry no signatures at all. Every verifier therefore requires at
+least `max(bundle.threshold, min_quorum)` valid signatures, where `min_quorum` is
+supplied by the client and defaults to 1. Set it to the real validator quorum:
+`decpki verify ... --min-quorum 3`, `verify(..., min_quorum=3)` from Python, or
+`new DecPKIClient({ ..., minQuorum: 3 })` in the browser.
+
 Without pinning, all three fall back to trusting the embedded keys (prototype mode);
 the BFF logs a warning at startup when this is the case.
 

@@ -132,7 +132,18 @@ function toHex(u8) {
   return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function validateBundle(bundle, trustedValidatorKeys = null) {
+// Client-side quorum floor. The bundle's threshold is attacker-controlled (a
+// forged bundle can declare threshold 0), so require max(threshold, minQuorum).
+// Keep in step with src/bundle.js.
+const DEFAULT_MIN_QUORUM = 1;
+
+function requiredQuorum(bundleThreshold, minQuorum = DEFAULT_MIN_QUORUM) {
+  const t = Number.isInteger(bundleThreshold) ? bundleThreshold : Infinity;
+  const m = Number.isInteger(minQuorum) && minQuorum >= 0 ? minQuorum : DEFAULT_MIN_QUORUM;
+  return Math.max(t, m);
+}
+
+async function validateBundle(bundle, trustedValidatorKeys = null, minQuorum = DEFAULT_MIN_QUORUM) {
   if (bundle.fmtVer !== CURRENT_FORMAT_VERSION) {
     throw new BundleValidationError('version');
   }
@@ -157,10 +168,11 @@ async function validateBundle(bundle, trustedValidatorKeys = null) {
     if (ok) validSigners.add(pkHex);
   }
 
-  if (validSigners.size < bundle.threshold) {
+  const needed = requiredQuorum(bundle.threshold, minQuorum);
+  if (validSigners.size < needed) {
     throw new BundleValidationError(
       'quorum',
-      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${bundle.threshold}`
+      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${needed}`
     );
   }
 
@@ -170,7 +182,7 @@ async function validateBundle(bundle, trustedValidatorKeys = null) {
 
 // ─── Sync ─────────────────────────────────────────────────────────────────────
 
-async function doSync(endpointUrl, trustedValidatorKeys = null) {
+async function doSync(endpointUrl, trustedValidatorKeys = null, minQuorum = DEFAULT_MIN_QUORUM) {
   if (syncInProgress) return;
   syncInProgress = true;
 
@@ -180,7 +192,7 @@ async function doSync(endpointUrl, trustedValidatorKeys = null) {
 
     const arrayBuffer = await response.arrayBuffer();
     const bundle = decodeBundle(arrayBuffer);
-    await validateBundle(bundle, trustedValidatorKeys);
+    await validateBundle(bundle, trustedValidatorKeys, minQuorum);
 
     await saveBundle(bundle);
     await saveSyncState({
@@ -190,6 +202,7 @@ async function doSync(endpointUrl, trustedValidatorKeys = null) {
       lastError: null,
       lastBundleExpiresAt: bundle.expiresAt,
       trustedValidatorKeys,
+      minQuorum,
     });
 
     channel.postMessage({ type: 'BUNDLE_UPDATED', expiresAt: bundle.expiresAt });
@@ -200,6 +213,7 @@ async function doSync(endpointUrl, trustedValidatorKeys = null) {
       endpointUrl,
       lastError: e.message,
       trustedValidatorKeys,
+      minQuorum,
     });
     channel.postMessage({ type: 'SYNC_FAILED', error: e.message });
   } finally {
@@ -213,7 +227,7 @@ async function maybeSyncOnActivate() {
 
   const bundle = await loadBundle();
   if (!bundle) {
-    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
+    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null, state.minQuorum ?? DEFAULT_MIN_QUORUM);
     return;
   }
 
@@ -221,7 +235,7 @@ async function maybeSyncOnActivate() {
   const windowLength = bundle.expiresAt - bundle.issuedAt;
   const elapsed = Math.floor(Date.now() / 1000) - bundle.issuedAt;
   if (elapsed > SYNC_THRESHOLD * windowLength) {
-    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
+    await doSync(state.endpointUrl, state.trustedValidatorKeys ?? null, state.minQuorum ?? DEFAULT_MIN_QUORUM);
   }
 }
 
@@ -241,7 +255,7 @@ self.addEventListener('message', (event) => {
   if (type === 'SYNC_REQUEST') {
     if (event.source) event.source.postMessage({ type: 'SYNC_ACK' });
     loadSyncState().then((state) => {
-      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
+      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null, state.minQuorum ?? DEFAULT_MIN_QUORUM);
     });
     return;
   }
@@ -263,7 +277,7 @@ self.addEventListener('message', (event) => {
 
   if (type === 'ONLINE') {
     loadSyncState().then((state) => {
-      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null);
+      if (state?.endpointUrl) doSync(state.endpointUrl, state.trustedValidatorKeys ?? null, state.minQuorum ?? DEFAULT_MIN_QUORUM);
     });
   }
 });

@@ -172,7 +172,17 @@ _OUTCOME_EXIT_CODES = {
         "quorum; without it, the keys embedded in the bundle are trusted."
     ),
 )
-def verify_cmd(bundle_path, did, trusted_keys):
+@click.option(
+    "--min-quorum",
+    type=click.IntRange(min=0),
+    default=1,
+    show_default=True,
+    help=(
+        "Fewest distinct trusted signatures to accept, whatever threshold the bundle "
+        "states. Set it to your validator quorum (e.g. 2 for 2-of-3)."
+    ),
+)
+def verify_cmd(bundle_path, did, trusted_keys, min_quorum):
     """Verify a DID against a trust bundle. Zero network calls."""
     pinned = None
     if trusted_keys:
@@ -191,7 +201,7 @@ def verify_cmd(bundle_path, did, trusted_keys):
                 sys.exit(2)
 
     try:
-        result = verify(bundle_path, did, trusted_validator_pubkeys=pinned)
+        result = verify(bundle_path, did, trusted_validator_pubkeys=pinned, min_quorum=min_quorum)
     except BundleDecodeError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(9)

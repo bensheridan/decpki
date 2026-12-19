@@ -35,12 +35,11 @@ describe('decodeBundle', () => {
     expect(bundle.identities[0].record.did).toBe('did:local:test-svc');
   });
 
-  it('throws BundleValidationError for unsupported format version', () => {
+  it('throws BundleValidationError for unsupported format version', async () => {
     // Manually encode a minimal CBOR map with fmt_ver=99 using our canonical encoder
-    import('/Users/bensheridan/Documents/GitHub/pki-design/browser/src/cbor-canonical.js').then(({ encodeCbor }) => {
-      const raw = encodeCbor({ fmt_ver: 99, val_set: [], identities: [], signatures: [], threshold: 1, expires_at: 9999999999, issued_at: 0, snap_block: 0, snap_root: new Uint8Array(32) });
-      expect(() => decodeBundle(raw.buffer)).toThrow(BundleValidationError);
-    });
+    const { encodeCbor } = await import('../../src/cbor-canonical.js');
+    const raw = encodeCbor({ fmt_ver: 99, val_set: [], identities: [], signatures: [], threshold: 1, expires_at: 9999999999, issued_at: 0, snap_block: 0, snap_root: new Uint8Array(32) });
+    expect(() => decodeBundle(raw.buffer)).toThrow(BundleValidationError);
   });
 });
 
@@ -108,5 +107,49 @@ describe('validateBundle with pinned validator keys', () => {
     const bundle = freshBundle();
     const pinned = bundle.signatures.slice(0, 2).map((s) => s.validatorPubkey);
     await expect(validateBundle(bundle, pinned)).resolves.toBeTruthy();
+  });
+});
+
+describe('validateBundle client-side quorum floor', () => {
+  function forged(threshold = 0) {
+    const bundle = decodeBundle(b64ToArrayBuffer(VALID_BUNDLE_B64));
+    bundle.expiresAt = Math.floor(Date.now() / 1000) + 86400;
+    bundle.threshold = threshold;
+    bundle.signatures = [];
+    return bundle;
+  }
+
+  it('rejects a forged threshold-0 bundle with no signatures, with pinned keys', async () => {
+    await expect(validateBundle(forged(), ['aa'.repeat(32)])).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('rejects a forged bundle with a negative threshold', async () => {
+    // Refused before the quorum check: the canonical CBOR encoder has no negative ints.
+    await expect(validateBundle(forged(-1), ['aa'.repeat(32)])).rejects.toThrow();
+  });
+
+  it('rejects a forged threshold-0 bundle without pinning', async () => {
+    await expect(validateBundle(forged())).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('rejects a bundle whose threshold is not an integer', async () => {
+    const bundle = forged();
+    bundle.threshold = 'zero';
+    bundle.signatures = decodeBundle(b64ToArrayBuffer(VALID_BUNDLE_B64)).signatures;
+    await expect(validateBundle(bundle, null, 0)).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('minQuorum raises the bundle threshold', async () => {
+    const make = () => {
+      const b = decodeBundle(b64ToArrayBuffer(VALID_BUNDLE_B64));
+      b.expiresAt = Math.floor(Date.now() / 1000) + 86400;
+      return b; // threshold 2, three valid signers
+    };
+    await expect(validateBundle(make(), null, 3)).resolves.toBeTruthy();
+    await expect(validateBundle(make(), null, 4)).rejects.toMatchObject({ reason: 'quorum' });
+  });
+
+  it('minQuorum 0 restores the old behaviour', async () => {
+    await expect(validateBundle(forged(), null, 0)).resolves.toBeTruthy();
   });
 });

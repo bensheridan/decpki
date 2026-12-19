@@ -96,3 +96,31 @@ describe('DecPKIClient.verify', () => {
     expect(result.outcome).toBe('TAMPERED');
   });
 });
+
+describe('DecPKIClient.verify quorum floor', () => {
+  const forged = { ...FIXTURE, threshold: 0, _validSigCount: 0 };
+
+  it('returns QUORUM_FAILURE for a stored threshold-0 bundle with no valid signatures', async () => {
+    const client = makeClient();
+    client._bundle = forged;
+    expect((await client.verify('did:local:test-svc')).outcome).toBe('QUORUM_FAILURE');
+  });
+
+  it('honours a higher minQuorum', async () => {
+    const client = new DecPKIClient({ bundleEndpoint: 'https://example.com/bundle.cbor', minQuorum: 3 });
+    client._bundle = FIXTURE; // threshold 2, 2 valid signatures
+    const result = await client.verify('did:local:test-svc');
+    expect(result.outcome).toBe('QUORUM_FAILURE');
+    expect(result.message).toContain('2 of 3 required');
+  });
+
+  it('minQuorum 0 restores the old behaviour', async () => {
+    const client = new DecPKIClient({ bundleEndpoint: 'https://example.com/bundle.cbor', minQuorum: 0 });
+    client._bundle = forged;
+    expect((await client.verify('did:local:test-svc')).outcome).toBe('VALID');
+  });
+
+  it.each([-1, 1.5, '2'])('rejects an invalid minQuorum %s', (q) => {
+    expect(() => new DecPKIClient({ bundleEndpoint: 'https://example.com/bundle.cbor', minQuorum: q })).toThrow(/minQuorum/);
+  });
+});

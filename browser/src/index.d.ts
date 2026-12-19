@@ -8,6 +8,12 @@ export interface ClientConfig {
    * embedded in the bundle are trusted.
    */
   trustedValidatorKeys?: string[];
+  /**
+   * Minimum number of valid validator signatures a bundle needs, whatever its
+   * own threshold says: the quorum required is max(bundle.threshold, minQuorum).
+   * Defaults to 1. Set it to the real validator quorum.
+   */
+  minQuorum?: number;
 }
 
 export type Outcome =
@@ -33,6 +39,7 @@ export interface BundleSyncState {
   lastError: string | null;
   lastBundleExpiresAt?: number;
   trustedValidatorKeys?: string[] | null;
+  minQuorum?: number;
 }
 
 export declare class UnsupportedBrowserError extends Error {
