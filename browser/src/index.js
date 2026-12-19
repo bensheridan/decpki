@@ -1,5 +1,5 @@
 import { loadBundle, saveBundle, loadSyncState, saveSyncState } from './storage.js';
-import { decodeBundle, validateBundle } from './bundle.js';
+import { decodeBundle, validateBundle, requiredQuorum, DEFAULT_MIN_QUORUM } from './bundle.js';
 import { verifyMerkleProofFromHash } from './crypto.js';
 import { UnsupportedBrowserError } from './errors.js';
 
@@ -22,7 +22,14 @@ export class DecPKIClient {
       // Optional pinned validator public keys (hex strings). When set, only
       // bundle signatures from these keys count toward the quorum threshold.
       trustedValidatorKeys: config.trustedValidatorKeys || null,
+      // Minimum number of valid validator signatures, whatever the bundle's own
+      // threshold says (a forged bundle can declare threshold 0). Set this to
+      // the real validator quorum.
+      minQuorum: config.minQuorum ?? DEFAULT_MIN_QUORUM,
     };
+    if (!Number.isInteger(this._config.minQuorum) || this._config.minQuorum < 0) {
+      throw new Error('minQuorum must be a non-negative integer');
+    }
     this._bundle = null;
     this._sw = null;
     this._channel = null;
@@ -60,13 +67,15 @@ export class DecPKIClient {
     const keysChanged =
       JSON.stringify(syncState?.trustedValidatorKeys ?? null) !==
       JSON.stringify(this._config.trustedValidatorKeys);
-    if (!syncState || syncState.endpointUrl !== this._config.bundleEndpoint || keysChanged) {
+    const quorumChanged = (syncState?.minQuorum ?? DEFAULT_MIN_QUORUM) !== this._config.minQuorum;
+    if (!syncState || syncState.endpointUrl !== this._config.bundleEndpoint || keysChanged || quorumChanged) {
       await saveSyncState({
         lastSync: syncState?.lastSync ?? null,
         status: 'idle',
         endpointUrl: this._config.bundleEndpoint,
         lastError: null,
         trustedValidatorKeys: this._config.trustedValidatorKeys,
+        minQuorum: this._config.minQuorum,
       });
     }
 
@@ -112,12 +121,13 @@ export class DecPKIClient {
 
     // Quorum check — fail closed if _validSigCount is missing (unknown = untrusted)
     const validSigCount = typeof bundle._validSigCount === 'number' ? bundle._validSigCount : -1;
-    if (validSigCount < bundle.threshold) {
+    const needed = requiredQuorum(bundle.threshold, this._config.minQuorum);
+    if (validSigCount < needed) {
       return {
         outcome: 'QUORUM_FAILURE',
         did,
         bundleExpiresAt: bundle.expiresAt,
-        message: `Bundle has insufficient validator signatures (${validSigCount < 0 ? 'unknown' : validSigCount} of ${bundle.threshold} required).`,
+        message: `Bundle has insufficient validator signatures (${validSigCount < 0 ? 'unknown' : validSigCount} of ${needed} required).`,
       };
     }
 

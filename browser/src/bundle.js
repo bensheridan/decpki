@@ -100,14 +100,31 @@ function toHex(u8) {
   return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Default client-side quorum floor: at least one valid trusted signature. */
+export const DEFAULT_MIN_QUORUM = 1;
+
+/**
+ * Signatures a bundle needs. A non-numeric threshold counts as unsatisfiable
+ * rather than as zero, so a malformed bundle fails closed.
+ */
+export function requiredQuorum(bundleThreshold, minQuorum = DEFAULT_MIN_QUORUM) {
+  const t = Number.isInteger(bundleThreshold) ? bundleThreshold : Infinity;
+  const m = Number.isInteger(minQuorum) && minQuorum >= 0 ? minQuorum : DEFAULT_MIN_QUORUM;
+  return Math.max(t, m);
+}
+
 /**
  * @param {object} bundle decoded bundle
  * @param {string[]|Uint8Array[]|null} trustedValidatorKeys optional pinned validator
  *   public keys (hex strings or raw bytes). When given, only signatures from these
  *   keys count toward the quorum threshold; without it, the keys embedded in the
  *   bundle are trusted. Duplicate signatures from the same validator count once.
+ * @param {number} minQuorum client-side floor on the number of valid signatures.
+ *   The bundle's own threshold is attacker-controlled: a forged bundle can declare
+ *   threshold 0 and carry no signatures. The quorum required is
+ *   max(bundle.threshold, minQuorum).
  */
-export async function validateBundle(bundle, trustedValidatorKeys = null) {
+export async function validateBundle(bundle, trustedValidatorKeys = null, minQuorum = DEFAULT_MIN_QUORUM) {
   if (bundle.fmtVer !== CURRENT_FORMAT_VERSION) {
     throw new BundleValidationError('version', `Unsupported format version: ${bundle.fmtVer}`);
   }
@@ -131,10 +148,11 @@ export async function validateBundle(bundle, trustedValidatorKeys = null) {
     if (ok) validSigners.add(pkHex);
   }
 
-  if (validSigners.size < bundle.threshold) {
+  const needed = requiredQuorum(bundle.threshold, minQuorum);
+  if (validSigners.size < needed) {
     throw new BundleValidationError(
       'quorum',
-      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${bundle.threshold}`
+      `Quorum failure: ${validSigners.size} valid signatures from distinct trusted validators, need ${needed}`
     );
   }
 
