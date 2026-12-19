@@ -1,0 +1,61 @@
+-- Loop invariants and measures of the curve's loops.
+-- NOT YET CHECKED: written against the guide, without a Rattle compiler (see the top README).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use length, ◌≡◌
+from native.List use drop, take
+from Rattle.curve25519.crate.given use
+    field-impl-Fe-pow-given, scalar-impl-Scalar-reduce_wide-given, scalar-at_least_l-given,
+    scalar-minus_l-given, point-impl-Point-mul-given, ed25519-take32-given
+from Rattle.curve25519.specs.Constants use L
+from Rattle.curve25519.specs.Curve use O, ladder
+from Rattle.curve25519.specs.Field use P, fpow, le, pow_bits
+from Rattle.curve25519.specs.Scalar use words_value
+
+-- After the bits above i, the result is self to the power of those bits.
+abbrev pub field-impl-Fe-pow {𝓁} : field-impl-Fe-pow-given {𝓁, _}
+field-impl-Fe-pow = record {
+  bits = λ now. (now.i ≤ 256) × (now.result ≡ fpow now.self (le now.e.now / 2 ^ now.i));
+  bits-measure = λ now. now.i;
+}
+
+-- Long division: the remainder of the bits above i, which stays below L.
+abbrev pub scalar-impl-Scalar-reduce_wide {𝓁} : scalar-impl-Scalar-reduce_wide-given {𝓁, _}
+scalar-impl-Scalar-reduce_wide = record {
+  bits = λ now. (now.i ≤ 512) × (words_value now.r < L)
+      × (words_value now.r ≡ (le now.b.now / 2 ^ now.i) % L);
+  bits-measure = λ now. now.i;
+}
+
+-- The words above i are equal to L's.
+abbrev pub scalar-at_least_l {𝓁} : scalar-at_least_l-given {𝓁, _}
+scalar-at_least_l = record {
+  words = λ now. (now.i ≤ 4)
+      × (words_value now.w.now / 2 ^ (64 * now.i) ≡ L / 2 ^ (64 * now.i));
+  words-measure = λ now. now.i;
+}
+
+-- Schoolbook subtraction with a borrow.
+abbrev pub scalar-minus_l {𝓁} : scalar-minus_l-given {𝓁, _}
+scalar-minus_l = record {
+  words = λ now. (now.i ≤ 4) × (now.borrow ≤ 1)
+      × (words_value (take now.i now.out) + 2 ^ (64 * now.i) * (1 - now.borrow)
+         ≡ words_value (take now.i now.w) + 2 ^ (64 * now.i) - words_value (take now.i Rattle.curve25519.types.L));
+  words-measure = λ now. 4 - now.i;
+}
+
+-- The ladder over bits 255 down to i is the spec's ladder from the same start.
+abbrev pub point-impl-Point-mul {𝓁} : point-impl-Point-mul-given {𝓁, _}
+point-impl-Point-mul = record {
+  bits = λ now. (now.i ≤ 256) × (ladder now.i now.s.now now.self now.acc ≡ ladder 256 now.s.now now.self O);
+  bits-measure = λ now. now.i;
+}
+
+abbrev pub ed25519-take32 {𝓁} : ed25519-take32-given {𝓁, _}
+ed25519-take32 = record {
+  bytes = λ now. (now.i ≤ 32) × (take now.i now.out ≡ take now.i (drop now.at now.from.now));
+  bytes-measure = λ now. 32 - now.i;
+}

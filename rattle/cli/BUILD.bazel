@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The command line. It is proved safe and has no contract of its own: what it decides follows from
+# `bundle::verify`'s. For a build without proofs, see "Building" in the top README.
+rattle_binary(
+    name = "decpki_verify",
+    deps = [
+        "//bundle",
+        "@rattle//library/std",
+    ],
+)

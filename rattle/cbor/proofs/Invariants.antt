@@ -1,0 +1,57 @@
+-- Loop invariants, measures and the sizes of recursive calls.
+-- NOT YET CHECKED: written against the guide, without a Rattle compiler (see the top README).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use length, ◌≡◌
+from native.List use drop, take
+from Rattle.cbor.crate.given use
+    decode-head-given, decode-item-given, decode-after-given, encode-put-given, utf8-valid-given
+from Rattle.cbor.specs.Cbor use ReadsItem, concat_map, enc, map_list, sorted
+from Rattle.cbor.proofs.Lists use last_key
+from RattleGenerated.Prelude use List, true, ◌⊎◌
+from Rattle.cbor.specs.Utf8 use utf8, chars
+from Rattle.sha2.specs.Bytes use from_be
+
+abbrev pub decode-head {𝓁} : decode-head-given {𝓁, _}
+decode-head = record {
+  bytes = λ now. (now.i ≤ now.size) × (now.size ≤ 8)
+      × (now.n ≡ from_be (take now.i (drop 1 now.input.old)));
+  bytes-measure = λ now. now.size - now.i;
+}
+
+-- An item calls itself on less input: every head takes a byte.
+abbrev pub decode-item-size {𝓁} : decode-item-given {𝓁, _} → ℕ
+decode-item-size = λ now. length now.input.old
+
+abbrev pub decode-item {𝓁} : decode-item-given {𝓁, _}
+decode-item = record {
+  items = λ now. (now.i ≤ now.n)
+      × ((h : List ℕ) × (now.args.input.old ≡ h ++ concat_map (enc (64 - now.depth)) now.items ++ now.input.old));
+  items-measure = λ now. now.n - now.i;
+  entries = λ now. (now.i ≤ now.n)
+      × ((h : List ℕ) × (now.args.input.old ≡ h
+          ++ concat_map (λ e. enc (64 - now.depth) e.key ++ enc (64 - now.depth) e.value) now.entries
+          ++ now.input.old))
+      × (sorted (map_list (λ e. enc (64 - now.depth) e.key) now.entries) ≡ true)
+      × ((now.i ≡ 0) ⊎ (now.previous.now ≡ enc (64 - now.depth) (last_key now.entries)));
+  entries-measure = λ now. now.n - now.i;
+}
+
+abbrev pub decode-after {𝓁} : decode-after-given {𝓁, _}
+decode-after = record {
+  bytes = λ now. (now.i ≤ length now.next.now) × (take now.i now.next.now ≡ take now.i now.previous.now);
+  bytes-measure = λ now. length now.next.now - now.i;
+}
+
+abbrev pub encode-put-size {𝓁} : encode-put-given {𝓁, _} → ℕ
+encode-put-size = λ now. 65 - now.depth
+
+abbrev pub utf8-valid {𝓁} : utf8-valid-given {𝓁, _}
+utf8-valid = record {
+  chars = λ now. (now.i ≤ length now.bytes.now)
+      × (utf8 now.bytes.now ≡ chars (length now.bytes.now - now.i) (drop now.i now.bytes.now));
+  chars-measure = λ now. length now.bytes.now - now.i;
+}

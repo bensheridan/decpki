@@ -1,0 +1,83 @@
+-- Loop invariants and measures. Each says which definition of the spec the loop has computed so far.
+-- NOT YET CHECKED: written against the guide, without a Rattle compiler (see the top README).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, length, ◌≡◌
+from native.List use drop, get_or, replicate, take, zip_with
+from Rattle.sha2.crate.proofs.Padding use tail
+from Rattle.sha2.crate.given use
+    sha256-compress-given, sha256-sha256-given, sha512-compress-given, sha512-sha512-given
+from Rattle.sha2.specs.Bytes use be, pad, unwords, words
+from Rattle.sha2.specs.Constants use H256, H512, K256, K512
+use Rattle.sha2.specs.Sha256 as s256
+use Rattle.sha2.specs.Sha512 as s512
+
+abbrev pub sha256-compress {𝓁} : sha256-compress-given {𝓁, _}
+sha256-compress = record {
+  load = λ now. (now.t ≤ 16) × (take now.t now.w ≡ words now.t 4 now.block.now);
+  load-measure = λ now. 16 - now.t;
+  expand = λ now. (16 ≤ now.t) × (now.t ≤ 64) × (length now.w ≡ 64)
+      × (take now.t now.w ≡ s256.extend (now.t - 16) (words 16 4 now.block.now));
+  expand-measure = λ now. 64 - now.t;
+  rounds = λ now. (now.r ≤ 64) × (now.w ≡ s256.schedule now.block.now)
+      × (now.v ≡ s256.rounds now.state.old (take now.r K256) (take now.r now.w));
+  rounds-measure = λ now. 64 - now.r;
+  add = λ now. (now.j ≤ 8) × (now.v ≡ s256.rounds now.args.state.old K256 now.w)
+      × (take now.j now.state.old ≡ take now.j (zip_with s256.add32 now.args.state.old now.v))
+      × (drop now.j now.state.old ≡ drop now.j now.args.state.old);
+  add-measure = λ now. 8 - now.j;
+}
+
+-- `tail` holds the rest of the data, then 0x80, then zeros, so `pad` is the whole blocks and then
+-- `tail`'s first `size` bytes. `Padding.tail-is-pad` proves that.
+abbrev pub sha256-sha256 {𝓁} : sha256-sha256-given {𝓁, _}
+sha256-sha256 = record {
+  whole = λ now. (now.b ≤ now.full) × (now.full ≡ length now.data.now / 64)
+      × (now.state ≡ s256.blocks now.b H256 now.data.now);
+  whole-measure = λ now. now.full - now.b;
+  copy = λ now. (now.i ≤ length now.rest.now) × (length now.rest.now < 64)
+      × (take now.i now.tail ≡ take now.i now.rest.now) × (drop now.i now.tail ≡ replicate (128 - now.i) 0);
+  copy-measure = λ now. length now.rest.now - now.i;
+  length = λ now. (now.k ≤ 8) × (take (now.size - 8) now.tail ≡ take (now.size - 8) (tail 64 8 now.data.now))
+      × (take now.k (drop (now.size - 8) now.tail) ≡ take now.k (be 8 (8 * length now.data.now)));
+  length-measure = λ now. 8 - now.k;
+  out = λ now. (now.j ≤ 8) × (take (4 * now.j) now.digest ≡ unwords 4 (take now.j now.state));
+  out-measure = λ now. 8 - now.j;
+}
+
+-- SHA-512 has the same loops, with 128-byte blocks and 80 rounds.
+abbrev pub sha512-compress {𝓁} : sha512-compress-given {𝓁, _}
+sha512-compress = record {
+  load = λ now. (now.t ≤ 16) × (take now.t now.w ≡ words now.t 8 now.block.now);
+  load-measure = λ now. 16 - now.t;
+  expand = λ now. (16 ≤ now.t) × (now.t ≤ 80) × (length now.w ≡ 80)
+      × (take now.t now.w ≡ s512.extend (now.t - 16) (words 16 8 now.block.now));
+  expand-measure = λ now. 80 - now.t;
+  rounds = λ now. (now.r ≤ 80) × (now.w ≡ s512.schedule now.block.now)
+      × (now.v ≡ s512.rounds now.state.old (take now.r K512) (take now.r now.w));
+  rounds-measure = λ now. 80 - now.r;
+  add = λ now. (now.j ≤ 8) × (now.v ≡ s512.rounds now.args.state.old K512 now.w)
+      × (take now.j now.state.old ≡ take now.j (zip_with s512.add64 now.args.state.old now.v))
+      × (drop now.j now.state.old ≡ drop now.j now.args.state.old);
+  add-measure = λ now. 8 - now.j;
+}
+
+abbrev pub sha512-sha512 {𝓁} : sha512-sha512-given {𝓁, _}
+sha512-sha512 = record {
+  whole = λ now. (now.b ≤ now.full) × (now.full ≡ length now.data.now / 128)
+      × (now.state ≡ s512.blocks now.b H512 now.data.now);
+  whole-measure = λ now. now.full - now.b;
+  copy = λ now. (now.i ≤ length now.rest.now) × (length now.rest.now < 128)
+      × (take now.i now.tail ≡ take now.i now.rest.now);
+  copy-measure = λ now. length now.rest.now - now.i;
+  length = λ now. (now.k ≤ 16)
+      × (take now.k (drop (now.size - 16) now.tail) ≡ take now.k (be 16 (8 * length now.data.now)));
+  length-measure = λ now. 16 - now.k;
+  out = λ now. (now.j ≤ 8) × (take (8 * now.j) now.digest ≡ unwords 8 (take now.j now.state));
+  out-measure = λ now. 8 - now.j;
+  word = λ now. (now.q ≤ 8) × (take now.q (drop (8 * now.j) now.digest) ≡ take now.q (be 8 (get_or now.state now.j 0)));
+  word-measure = λ now. 8 - now.q;
+}

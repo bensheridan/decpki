@@ -1,0 +1,109 @@
+//! decpki-verify: checks a DID against a trust bundle, with no network calls.
+//!
+//!     decpki_verify BUNDLE DID [--trusted-key HEX]... [--min-quorum N]
+//!
+//! It prints the Python CLI's message and exits with its codes: 0 VALID, 4 NOT_FOUND, 5 EXPIRED,
+//! 6 TAMPERED, 7 INVALID, 8 QUORUM_FAILURE, 9 for a bundle that can't be decoded, 2 for bad usage.
+//! `--trusted-key` takes a key in hex only; the Python also takes a key file.
+//!
+//! `--min-quorum` defaults to 1: a bundle needs at least one valid signature from a trusted key,
+//! whatever threshold it states. Pass 0 to get the Python's behaviour.
+
+use bundle::{verify, Outcome, Trust};
+use std::time::SystemTime;
+
+const USAGE: &[u8] = b"usage: decpki_verify BUNDLE DID [--trusted-key HEX]... [--min-quorum N]\n";
+
+fn hex(text: &[u8]) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let mut i = 0;
+    while i < text.len() {
+        out.push(nibble(text[i])? * 16 + nibble(text[i + 1])?);
+        i += 2;
+    }
+    Some(out)
+}
+
+fn nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn number(text: &[u8]) -> Option<u64> {
+    if text.is_empty() || text.len() > 18 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    for &c in text {
+        if !(b'0'..=b'9').contains(&c) {
+            return None;
+        }
+        n = n * 10 + (c - b'0') as u64;
+    }
+    Some(n)
+}
+
+struct Options {
+    bundle: Vec<u8>,
+    did: Vec<u8>,
+    keys: Vec<Vec<u8>>,
+    min_quorum: u64,
+}
+
+#[unconfined]
+fn options() -> Option<Options> {
+    let mut args = std::env::args();
+    args.next_bytes()?;
+    let bundle = args.next_bytes()?.to_vec();
+    let did = args.next_bytes()?.to_vec();
+    let mut keys = Vec::new();
+    let mut min_quorum = 1;
+    while let Some(flag) = args.next_bytes() {
+        let value = args.next_bytes()?;
+        match flag {
+            b"--trusted-key" => keys.push(hex(value)?),
+            b"--min-quorum" => min_quorum = number(value)?,
+            _ => return None,
+        }
+    }
+    Some(Options { bundle, did, keys, min_quorum })
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Some(options) = options() else {
+        eprint!("{}", String::from_utf8_lossy(USAGE));
+        return 2;
+    };
+    let Ok(raw) = std::fs::read(String::from_utf8_lossy(&options.bundle).as_ref()) else {
+        eprintln!("Error: can't read the bundle");
+        return 9;
+    };
+    let now = match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => since.as_secs() as i128,
+        Err(_) => 0,
+    };
+    let trust = if options.keys.is_empty() { Trust::Embedded } else { Trust::Pinned(&options.keys) };
+    let did = String::from_utf8_lossy(&options.did);
+    let (code, message) = match verify(&raw, &options.did, &trust, options.min_quorum, now) {
+        Outcome::Valid => (0, "VALID: {} is a trusted identity"),
+        Outcome::NotFound => (4, "NOT FOUND: {} is not in this bundle"),
+        Outcome::Expired => (5, "EXPIRED: the bundle has expired; {} can't be checked"),
+        Outcome::Tampered => (6, "TAMPERED: a signature failed to verify; {} can't be trusted"),
+        Outcome::Invalid => (7, "INVALID: Merkle check failed for {}"),
+        Outcome::QuorumFailure => (8, "QUORUM FAILURE: too few valid signatures from trusted validators; {} can't be trusted"),
+        Outcome::Malformed => {
+            eprintln!("Error: Bundle decode failed: not a canonical decpki bundle");
+            return 9;
+        }
+    };
+    println!("{}", message.replace("{}", &did));
+    code
+}

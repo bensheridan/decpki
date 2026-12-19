@@ -1,0 +1,14 @@
+//! SHA-256 and SHA-512 (FIPS 180-4), for the Merkle tree and for Ed25519.
+//!
+//! Each digest's contract says that it equals the standard's definition in `specs/`, for every
+//! message. The crate is total, so neither function panics, and both terminate.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod constants;
+mod sha256;
+mod sha512;
+
+pub use sha256::sha256;
+pub use sha512::sha512;

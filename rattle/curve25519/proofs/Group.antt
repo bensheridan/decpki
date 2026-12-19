@@ -1,0 +1,58 @@
+-- The algebra behind the code: why extended coordinates and 51-bit limbs compute the spec's affine
+-- formulas. Statements only. Each `?` is an open proof; PROOF-STATUS.md says how each might go.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from std.Logic use ◌≢◌, ¬◌
+from std.Path use refl, ◌≡◌
+from Rattle.curve25519.specs.Constants use BASE_X, BASE_Y, D, L, SQRT_M1
+from Rattle.curve25519.specs.Curve use Extended, OnCurve, padd, pneg
+from Rattle.curve25519.specs.Field use P, fadd, finv, fmul, fneg, fpow, fsub, value
+
+-- Facts about particular numbers. `fpow` squares from the low bit, so each is about 256 steps of
+-- arithmetic on 255-bit numbers, and should check by evaluation.
+pub d-is-not-square : fpow D ((P - 1) / 2) ≡ P - 1
+d-is-not-square = refl
+
+pub sqrt-m1-squared : fmul SQRT_M1 SQRT_M1 ≡ P - 1
+sqrt-m1-squared = refl
+
+pub base-on-curve : OnCurve (BASE_X, BASE_Y)
+base-on-curve = refl
+
+pub d-is-the-rfcs : D ≡ fmul (P - 121665) (finv 121666)
+d-is-the-rfcs = refl
+
+-- p is prime. This needs a certificate of primality, such as Pratt's, checked by evaluation: the
+-- largest single piece of work left. Fermat's little theorem then gives `finv`.
+pub p-is-prime : (n : ℕ) → 1 < n → n < P → P % n ≢ 0
+p-is-prime n one below = ?p-is-prime
+
+pub fermat : (a : ℕ) → a % P ≢ 0 → fmul a (finv a) ≡ 1
+fermat a nonzero = ?fermat
+
+-- Bernstein and Lange (2007), theorem 3.3: since d is not a square and -1 is, the denominators
+-- of `padd` are never 0 for points on the curve, so it is a complete addition law.
+pub complete : (p q : ℕ × ℕ) → OnCurve p → OnCurve q →
+    (fadd 1 (fmul D (fmul (fmul p.0 q.0) (fmul p.1 q.1))) ≢ 0)
+    × (fsub 1 (fmul D (fmul (fmul p.0 q.0) (fmul p.1 q.1))) ≢ 0)
+complete p q on_p on_q = ?complete
+
+pub closed : (p q : ℕ × ℕ) → OnCurve p → OnCurve q → OnCurve (padd p q)
+closed p q on_p on_q = ?closed
+
+-- add-2008-hwcd-3 computes `padd`: a polynomial identity once the denominators are known not to
+-- be 0. This is the answer to `Point::add`'s goal, with the four products of `Fe::mul` unfolded.
+pub hwcd3 : (x1 y1 z1 t1 x2 y2 z2 t2 : ℕ) → Extended x1 y1 z1 t1 → Extended x2 y2 z2 t2 →
+    let a = fmul (fsub y1 x1) (fsub y2 x2) in
+    let b = fmul (fadd y1 x1) (fadd y2 x2) in
+    let c = fmul (fmul t1 (fmul 2 D)) t2 in
+    let d = fmul (fadd z1 z1) z2 in
+    let e = fsub b a in let f = fsub d c in let g = fadd d c in let h = fadd b a in
+    Extended (fmul e f) (fmul g h) (fmul f g) (fmul e h)
+    × ((fmul (fmul e f) (finv (fmul f g)), fmul (fmul g h) (finv (fmul f g)))
+      ≡ padd (fmul x1 (finv z1), fmul y1 (finv z1)) (fmul x2 (finv z2), fmul y2 (finv z2)))
+hwcd3 x1 y1 z1 t1 x2 y2 z2 t2 e1 e2 = ?hwcd3
+
+-- The limbs: products of five limbs, with 2 ^ 255 folded back in as 19.
+pub fold-19 : (h : ℕ) → (2 ^ 255 * h) % P ≡ (19 * h) % P
+fold-19 h = ?fold-19

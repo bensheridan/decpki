@@ -1,0 +1,50 @@
+//! RFC 8032 5.1.7: Ed25519 verification, cofactorless, as OpenSSL (behind Python's
+//! `cryptography`) does it. It computes R' = [S]B - [k]A and compares its encoding to R.
+
+use crate::point::Point;
+use crate::scalar::Scalar;
+use sha2::sha512;
+
+ghost { use Rattle.curve25519.specs.Ed25519 as spec };
+
+/// Copies 32 bytes of `from`, starting at `at`.
+fn take32(from: &[u8], at: usize) -> [u8; 32]
+    requires { at + 32 ≤ length from.now }
+    ensures { result ≡ take 32 (drop at from.now) }
+{
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    'bytes: while i < 32 {
+        out[i] = from[at + i];
+        i += 1;
+    }
+    out
+}
+
+/// Whether `signature` is a valid signature of `message` under `public_key`. Keys and signatures
+/// of the wrong length are invalid, as they are for `cryptography`.
+pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool
+    ensures { result ≡ spec.verify public_key.now message.now signature.now }
+{
+    if public_key.len() != 32 || signature.len() != 64 {
+        return false;
+    }
+    let a_bytes = take32(public_key, 0);
+    let r_bytes = take32(signature, 0);
+    let Some(s) = Scalar::from_canonical_bytes(&take32(signature, 32)) else {
+        return false;
+    };
+    let Some(a) = Point::decode(&a_bytes) else {
+        return false;
+    };
+
+    // k = SHA-512(R || A || M) mod L.
+    let mut input = Vec::with_capacity(64 + message.len());
+    input.extend_from_slice(&r_bytes);
+    input.extend_from_slice(&a_bytes);
+    input.extend_from_slice(message);
+    let k = Scalar::reduce_wide(&sha512(&input));
+
+    let check = Point::base().mul(&s).add(a.neg().mul(&k));
+    check.encode() == r_bytes
+}

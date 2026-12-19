@@ -1,0 +1,83 @@
+//! The Merkle tree of `decpki/merkle.py`: SHA-256 with 0x00 before a leaf and 0x01 before a pair
+//! (RFC 6962's domain separation), and the last node of an odd level paired with itself.
+
+use crate::schema::Step;
+use sha2::sha256;
+
+ghost { use Rattle.bundle.specs.Merkle as spec };
+
+/// Python's order on `str`, which for UTF-8 is bytewise, a prefix first.
+pub fn bytes_lt(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ spec.bytes_lt a.now b.now }
+{
+    let mut i = 0;
+    'bytes: while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+fn leaf_hash(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ spec.leaf_hash data.now }
+{
+    let mut input = Vec::with_capacity(1 + data.len());
+    input.push(0x00);
+    input.extend_from_slice(data);
+    sha256(&input)
+}
+
+fn node_hash(left: &[u8], right: &[u8]) -> [u8; 32]
+    ensures { result ≡ spec.node_hash left.now right.now }
+{
+    let mut input = Vec::with_capacity(1 + left.len() + right.len());
+    input.push(0x01);
+    input.extend_from_slice(left);
+    input.extend_from_slice(right);
+    sha256(&input)
+}
+
+/// `build_tree` then `get_root`.
+pub fn root(leaves: &[Vec<u8>]) -> [u8; 32]
+    ensures { result ≡ spec.root leaves.now }
+{
+    if leaves.is_empty() {
+        return sha256(&[]);
+    }
+    let mut layer: Vec<[u8; 32]> = Vec::with_capacity(leaves.len());
+    let mut i = 0;
+    'leaves: while i < leaves.len() {
+        layer.push(leaf_hash(&leaves[i]));
+        i += 1;
+    }
+    'levels: while layer.len() > 1 {
+        let mut next: Vec<[u8; 32]> = Vec::with_capacity(layer.len() / 2 + 1);
+        let mut j = 0;
+        'pairs: while j < layer.len() {
+            let right = if j + 1 < layer.len() { j + 1 } else { j };
+            next.push(node_hash(&layer[j], &layer[right]));
+            j += 2;
+        }
+        layer = next;
+    }
+    layer[0]
+}
+
+/// `verify_proof`'s walk from a leaf to the root.
+pub fn walk(leaf: &[u8], proof: &[Step]) -> [u8; 32]
+    ensures { result ≡ spec.walk (spec.leaf_hash leaf.now) proof.now }
+{
+    let mut current = leaf_hash(leaf);
+    let mut i = 0;
+    'steps: while i < proof.len() {
+        current = if proof[i].left {
+            node_hash(proof[i].hash, &current)
+        } else {
+            node_hash(&current, proof[i].hash)
+        };
+        i += 1;
+    }
+    current
+}

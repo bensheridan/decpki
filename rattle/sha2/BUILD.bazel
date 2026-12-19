@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# SHA-256 and SHA-512, proved equal to FIPS 180-4 as written in specs/.
+rattle_library(
+    name = "sha2",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

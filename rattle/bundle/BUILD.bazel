@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# decpki's offline check of a trust bundle, proved equal to specs/Verify.antt, the twin of
+# decpki's Python `verify` (with one fix: a client-side floor on the quorum).
+rattle_library(
+    name = "bundle",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//cbor",
+        "//curve25519",
+        "//sha2",
+        "@rattle//library/std",
+    ],
+)

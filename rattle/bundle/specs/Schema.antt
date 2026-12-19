@@ -1,0 +1,142 @@
+-- The strict schema of a bundle, and what the code reads from it (bundle/src/schema.rt).
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from RattleGenerated.Prelude use None, Option, Some, negsuc, pos, ℤ
+from Rattle.cbor.types use Array, Bytes, Map, Negative, Simple, Text, Unsigned, Value, Entry
+from Rattle.cbor.specs.Cbor use edit, encode, map_of, same_bytes
+use Rattle.cbor.specs.Cbor as cbor
+from Rattle.bundle.types use
+    schema-Bundle as Bundle, schema-Identity as Identity, schema-Signature as Signature, schema-Step as Step
+
+-- Option's bind, so that the twins read like the code's `?`.
+abbrev pub then {ℓ κ} : {A : Type ℓ} {B : Type κ} → Option A → (A → Option B) → Option B
+then None _ = None
+then (Some a) f = f a
+
+abbrev pub check {ℓ} : {A : Type ℓ} → Bool → Option A → Option A
+check b rest = cond b rest None
+
+abbrev pub field : List Entry → List ℕ → Option Value
+field entries name = cbor.field entries name
+
+abbrev pub int : Value → Option ℤ
+int (Unsigned n) = Some (pos n)
+int (Negative n) = Some (negsuc n)
+int _ = None
+
+abbrev pub is_some {ℓ} : {A : Type ℓ} → Option A → Bool
+is_some None = false
+is_some (Some _) = true
+
+abbrev pub bytes : Value → Option (List ℕ)
+bytes (Bytes b) = Some b
+bytes _ = None
+
+abbrev pub text : Value → Option (List ℕ)
+text (Text t) = Some t
+text _ = None
+
+abbrev pub int_or_null : Value → Bool
+int_or_null (Simple s) = eqb s 22
+int_or_null v = is_some (int v)
+
+abbrev pub all_text : List Value → Bool
+all_text [] = true
+all_text (v ∷ rest) = is_some (text v) && all_text rest
+
+abbrev pub texts : Value → Bool
+texts (Array items) = all_text items
+texts _ = false
+
+abbrev pub all_present : List Entry → List (List ℕ) → Bool
+all_present _ [] = true
+all_present entries (n ∷ rest) = is_some (field entries n) && all_present entries rest
+
+abbrev pub keyed : Value → List (List ℕ) → Option (List Entry)
+keyed (Map entries) names = check (eqb (length entries) (length names) && all_present entries names) (Some entries)
+keyed _ _ = None
+
+abbrev pub step : Value → Option Step
+step v =
+    then (keyed v [ "h", "s" ]) λ m.
+    then (then (field m "h") bytes) λ hash.
+    then (then (field m "s") text) λ side.
+    cond (same_bytes side "left") (Some (record { left = true; hash = hash }))
+      (cond (same_bytes side "right") (Some (record { left = false; hash = hash })) None)
+
+abbrev pub steps : List Value → Option (List Step)
+steps [] = Some []
+steps (v ∷ rest) = then (step v) λ s. then (steps rest) λ more. Some (s ∷ more)
+
+abbrev pub is_map : Value → Bool
+is_map (Map _) = true
+is_map _ = false
+
+abbrev pub siblings : Value → Option (List Step)
+siblings (Array items) = steps items
+siblings _ = None
+
+abbrev pub identity : Value → Option Identity
+identity v =
+    then (keyed v [ "did", "issued_at", "issued_by", "meta", "proof", "pubkey", "revoked_at", "valid_until" ]) λ m.
+    then (then (field m "did") text) λ did.
+    then (then (field m "issued_at") int) λ _.
+    then (field m "issued_by") λ by. check (texts by)
+    (then (field m "meta") λ meta. check (is_map meta)
+    (then (then (field m "pubkey") bytes) λ _.
+    then (field m "revoked_at") λ revoked. then (field m "valid_until") λ until.
+    check (int_or_null revoked && int_or_null until)
+    (then (then (field m "proof") λ p. keyed p [ "leaf", "root", "siblings" ]) λ p.
+    then (then (field p "leaf") bytes) λ _.
+    then (then (field p "root") bytes) λ _.
+    then (then (field p "siblings") siblings) λ proof.
+    Some (record { did = did; map = m; proof = proof }))))
+
+abbrev pub identities : List Value → Option (List Identity)
+identities [] = Some []
+identities (v ∷ rest) = then (identity v) λ i. then (identities rest) λ more. Some (i ∷ more)
+
+abbrev pub signature : Value → Option Signature
+signature v =
+    then (keyed v [ "sig", "val_did", "val_pk" ]) λ m.
+    then (then (field m "sig") bytes) λ sig.
+    then (then (field m "val_did") text) λ _.
+    then (then (field m "val_pk") bytes) λ key.
+    Some (record { key = key; signature = sig })
+
+abbrev pub signatures : List Value → Option (List Signature)
+signatures [] = Some []
+signatures (v ∷ rest) = then (signature v) λ s. then (signatures rest) λ more. Some (s ∷ more)
+
+abbrev pub array : Value → Option (List Value)
+array (Array items) = Some items
+array _ = None
+
+abbrev pub is_one : Value → Bool
+is_one (Unsigned n) = eqb n 1
+is_one _ = false
+
+abbrev pub bundle : Value → Option Bundle
+bundle v =
+    then (keyed v [ "expires_at", "fmt_ver", "identities", "issued_at", "signatures", "snap_block",
+                    "snap_root", "threshold", "val_set" ]) λ m.
+    then (field m "fmt_ver") λ version. check (is_one version)
+    (then (then (field m "expires_at") int) λ expires_at.
+    then (then (field m "issued_at") int) λ _.
+    then (then (field m "snap_block") int) λ _.
+    then (then (field m "threshold") int) λ threshold.
+    then (then (field m "snap_root") bytes) λ root.
+    then (field m "val_set") λ val_set. check (texts val_set)
+    (then (then (then (field m "identities") array) identities) λ ids.
+    then (then (then (field m "signatures") array) signatures) λ sigs.
+    Some (record { map = m; expires_at = expires_at; threshold = threshold; root = root;
+                   identities = ids; signatures = sigs }))))
+
+-- A Merkle leaf: the identity's map without `proof`. This is what serialise_record writes, for a
+-- bundle in the schema.
+abbrev pub record : Identity → List ℕ
+record i = encode (map_of (edit i.map "proof" None))

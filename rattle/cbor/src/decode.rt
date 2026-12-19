@@ -1,0 +1,153 @@
+//! The strict decoder. Each function reads from the front of `input` and leaves the rest there.
+
+use crate::utf8;
+use crate::{Entry, Value, MAX_DEPTH};
+
+ghost { use Rattle.cbor.specs.Cbor as spec };
+
+/// A head: the major type and its argument, which must be in its shortest form. Indefinite
+/// lengths (additional information 31) and the reserved values 28 to 30 are refused.
+fn head(input: &mut &[u8]) -> Option<(u8, u64)>
+    ensures { spec.ReadsHead input.old input.new result }
+{
+    let &[first, ..] = *input else { return None };
+    let major = first >> 5;
+    let info = first & 0x1f;
+    let size: usize = match info {
+        0..=23 => {
+            *input = &input[1..];
+            return Some((major, info as u64));
+        }
+        24 => 1,
+        25 => 2,
+        26 => 4,
+        27 => 8,
+        _ => return None,
+    };
+    if input.len() < 1 + size {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i = 0;
+    'bytes: while i < size {
+        n = (n << 8) | input[1 + i] as u64;
+        i += 1;
+    }
+    // The shortest form: one byte below 24, then 1, 2, 4 or 8 bytes.
+    let least: u64 = match size {
+        1 => 24,
+        2 => 0x100,
+        4 => 0x1_0000,
+        _ => 0x1_0000_0000,
+    };
+    if n < least {
+        return None;
+    }
+    *input = &input[1 + size..];
+    Some((major, n))
+}
+
+/// `n` bytes from the front of `input`.
+fn bytes(input: &mut &[u8], n: u64) -> Option<Vec<u8>>
+    ensures { spec.ReadsBytes input.old input.new n result }
+{
+    if n > input.len() as u64 {
+        return None;
+    }
+    let (taken, rest) = input.split_at(n as usize);
+    *input = rest;
+    let mut out = Vec::with_capacity(taken.len());
+    out.extend_from_slice(taken);
+    Some(out)
+}
+
+/// Whether the encoded key `next` comes after `previous`: longer, or as long and greater bytewise.
+fn after(previous: &[u8], next: &[u8]) -> bool
+    ensures { result ≡ spec.key_lt previous.now next.now }
+{
+    if next.len() != previous.len() {
+        return next.len() > previous.len();
+    }
+    let mut i = 0;
+    'bytes: while i < next.len() {
+        if next[i] != previous[i] {
+            return next[i] > previous[i];
+        }
+        i += 1;
+    }
+    false
+}
+
+/// One item at `depth`, which reads containers only below `MAX_DEPTH`.
+fn item(input: &mut &[u8], depth: u32) -> Option<Value>
+    requires { depth ≤ 64 }
+    ensures { spec.ReadsItem (65 - depth) input.old input.new result }
+{
+    let (major, n) = head(input)?;
+    match major {
+        0 => Some(Value::Unsigned(n)),
+        1 => Some(Value::Negative(n)),
+        2 => Some(Value::Bytes(bytes(input, n)?)),
+        3 => {
+            let text = bytes(input, n)?;
+            if !utf8::valid(&text) {
+                return None;
+            }
+            Some(Value::Text(text))
+        }
+        4 => {
+            // Each item takes a byte at least, so a longer array can't fit.
+            if depth == MAX_DEPTH || n > input.len() as u64 {
+                return None;
+            }
+            let mut items = Vec::with_capacity(n as usize);
+            let mut i = 0;
+            'items: while i < n {
+                items.push(item(input, depth + 1)?);
+                i += 1;
+            }
+            Some(Value::Array(items))
+        }
+        5 => {
+            if depth == MAX_DEPTH || n > input.len() as u64 {
+                return None;
+            }
+            let mut entries = Vec::with_capacity(n as usize);
+            let mut previous: &[u8] = &[];
+            let mut i = 0;
+            'entries: while i < n {
+                let start = *input;
+                let key = item(input, depth + 1)?;
+                let encoded = &start[..start.len() - input.len()];
+                if i > 0 && !after(previous, encoded) {
+                    return None;
+                }
+                previous = encoded;
+                let value = item(input, depth + 1)?;
+                entries.push(Entry { key, value });
+                i += 1;
+            }
+            Some(Value::Map(entries))
+        }
+        7 => {
+            // false, true and null; no other simple value, and no float.
+            if n < 20 || n > 22 {
+                return None;
+            }
+            Some(Value::Simple(n as u8))
+        }
+        _ => None,
+    }
+}
+
+/// The canonical value whose encoding is all of `bytes`, if there is one.
+pub fn decode(bytes: &[u8]) -> Option<Value>
+    ensures { spec.Decodes bytes.now result }
+{
+    let mut rest = bytes;
+    let value = item(&mut rest, 0)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(value)
+}

@@ -1,0 +1,9 @@
+"""decpki's bundle verifier in Rattle. Rattle is a local checkout: see the README."""
+
+module(name = "decpki_rattle")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../rattle/rattle",  # A checkout of github.com/anthropics/rattle, beside the decpki checkout.
+)

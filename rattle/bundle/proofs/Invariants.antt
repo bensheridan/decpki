@@ -1,0 +1,85 @@
+-- Loop invariants and measures of the verifier.
+-- NOT YET CHECKED: written against the guide, without a Rattle compiler (see the top README).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, Some, length, reverse, ◌++◌, ◌≡◌
+from native.List use drop, take
+from Rattle.bundle.crate.given use
+    count_signers-given, by_did-given, verify-given, merkle-root-given, merkle-walk-given,
+    merkle-bytes_lt-given, contains-given, pinned-given
+from Rattle.bundle.specs.Merkle use bytes_lt, leaf_hash, map_leaves, node_hash, pairs, root, up, walk
+from Rattle.bundle.specs.Verify use by_did, contains, insert_back, leaves, lookup, sort_from, tally
+
+-- The signatures that are left decide the rest, from the keys seen so far.
+abbrev pub count_signers {𝓁} : count_signers-given {𝓁, _}
+count_signers = record {
+  signatures = λ now. (now.i ≤ length now.bundle.now.signatures)
+      × (tally now.trust.now now.signed.now now.bundle.now.signatures []
+         ≡ tally now.trust.now now.signed.now (drop now.i now.bundle.now.signatures) now.seen);
+  signatures-measure = λ now. length now.bundle.now.signatures - now.i;
+}
+
+-- `order` is the first i indices, sorted; `find` walks back over those with a greater DID.
+abbrev pub by_did {𝓁} : by_did-given {𝓁, _}
+by_did = record {
+  insert = λ now. (now.i ≤ length now.identities.now)
+      × (reverse now.order ≡ sort_from now.identities.now now.i 0 []);
+  insert-measure = λ now. length now.identities.now - now.i;
+  find = λ now. (now.at ≤ length now.order)
+      × (insert_back now.identities.now now.i (reverse now.order)
+         ≡ reverse (drop now.at now.order) ++ insert_back now.identities.now now.i (reverse (take now.at now.order)));
+  find-measure = λ now. now.at;
+}
+
+abbrev pub verify {𝓁} : verify-given {𝓁, _}
+verify = record {
+  leaves = λ now. (now.k ≤ length now.order) × (now.order ≡ by_did now.bundle.identities)
+      × (now.leaves ≡ leaves now.bundle.identities (take now.k now.order));
+  leaves-measure = λ now. length now.order - now.k;
+  lookup = λ now. (now.j ≤ length now.bundle.identities)
+      × (lookup now.bundle.identities now.did.now ≡ lookup (drop now.j now.bundle.identities) now.did.now);
+  lookup-measure = λ now. length now.bundle.identities - now.j;
+}
+
+-- A level of the tree, and the root that it leads to.
+abbrev pub merkle-root {𝓁} : merkle-root-given {𝓁, _}
+merkle-root = record {
+  leaves = λ now. (now.i ≤ length now.leaves.now)
+      × (now.layer ≡ map_leaves (take now.i now.leaves.now));
+  leaves-measure = λ now. length now.leaves.now - now.i;
+  levels = λ now. (0 < length now.layer) × (length now.layer ≤ length now.leaves.now)
+      × (up (length now.layer) now.layer ≡ root now.leaves.now);
+  levels-measure = λ now. length now.layer;
+  pairs = λ now. (now.j ≤ length now.layer + 1) × (now.j / 2 ≡ length now.next)
+      × (now.next ++ pairs (drop now.j now.layer) ≡ pairs now.layer);
+  pairs-measure = λ now. length now.layer + 1 - now.j;
+}
+
+abbrev pub merkle-walk {𝓁} : merkle-walk-given {𝓁, _}
+merkle-walk = record {
+  steps = λ now. (now.i ≤ length now.proof.now)
+      × (walk now.current (drop now.i now.proof.now) ≡ walk (leaf_hash now.leaf.now) now.proof.now);
+  steps-measure = λ now. length now.proof.now - now.i;
+}
+
+abbrev pub merkle-bytes_lt {𝓁} : merkle-bytes_lt-given {𝓁, _}
+merkle-bytes_lt = record {
+  bytes = λ now. (take now.i now.a.now ≡ take now.i now.b.now)
+      × (bytes_lt now.a.now now.b.now ≡ bytes_lt (drop now.i now.a.now) (drop now.i now.b.now));
+  bytes-measure = λ now. length now.a.now - now.i;
+}
+
+abbrev pub contains {𝓁} : contains-given {𝓁, _}
+contains = record {
+  keys = λ now. contains now.keys.now now.key.now ≡ contains (drop now.i now.keys.now) now.key.now;
+  keys-measure = λ now. length now.keys.now - now.i;
+}
+
+abbrev pub pinned {𝓁} : pinned-given {𝓁, _}
+pinned = record {
+  keys = λ now. contains now.keys.now now.key.now ≡ contains (drop now.i now.keys.now) now.key.now;
+  keys-measure = λ now. length now.keys.now - now.i;
+}

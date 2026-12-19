@@ -1,0 +1,81 @@
+-- SHA-256, as FIPS 180-4 defines it in sections 4.1.2, 5.1.1, 5.3.3 and 6.2. These definitions
+-- follow the text of the standard. They are what the contracts claim, and they are not meant to run.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.List use drop, get_or, length, take, zip_with
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.sha2.specs.Bytes use pad, unwords, words
+from Rattle.sha2.specs.Constants use H256, K256
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 x y = (x + y) % 2 ^ 32
+
+abbrev pub rotr32 : ℕ → ℕ → ℕ
+rotr32 x n = bit_or (x / 2 ^ n) ((x * 2 ^ (32 - n)) % 2 ^ 32)
+
+abbrev pub not32 : ℕ → ℕ
+not32 x = 2 ^ 32 - 1 - x
+
+-- Section 4.1.2.
+abbrev pub ch : ℕ → ℕ → ℕ → ℕ
+ch x y z = bit_xor (bit_and x y) (bit_and (not32 x) z)
+
+abbrev pub maj : ℕ → ℕ → ℕ → ℕ
+maj x y z = bit_xor (bit_xor (bit_and x y) (bit_and x z)) (bit_and y z)
+
+abbrev pub big_sigma0 : ℕ → ℕ
+big_sigma0 x = bit_xor (bit_xor (rotr32 x 2) (rotr32 x 13)) (rotr32 x 22)
+
+abbrev pub big_sigma1 : ℕ → ℕ
+big_sigma1 x = bit_xor (bit_xor (rotr32 x 6) (rotr32 x 11)) (rotr32 x 25)
+
+abbrev pub small_sigma0 : ℕ → ℕ
+small_sigma0 x = bit_xor (bit_xor (rotr32 x 7) (rotr32 x 18)) (x / 2 ^ 3)
+
+abbrev pub small_sigma1 : ℕ → ℕ
+small_sigma1 x = bit_xor (bit_xor (rotr32 x 17) (rotr32 x 19)) (x / 2 ^ 10)
+
+-- Section 6.2.2, step 1: the message schedule grows by one word at a time, `n` more times.
+abbrev pub extend : ℕ → List ℕ → List ℕ
+extend zero w = w
+extend (suc n) w =
+    let t = length w in
+    let next = add32 (add32 (add32 (small_sigma1 (get_or w (t - 2) 0)) (get_or w (t - 7) 0))
+        (small_sigma0 (get_or w (t - 15) 0))) (get_or w (t - 16) 0) in
+    extend n (w ++ [ next ])
+
+abbrev pub schedule : List ℕ → List ℕ
+schedule block = extend 48 (words 16 4 block)
+
+abbrev pub word : List ℕ → ℕ → ℕ
+word v i = get_or v i 0
+
+-- Section 6.2.2, step 3. `v` is the eight working variables, from a to h, and `kw` is the round's
+-- constant plus its word of the schedule.
+abbrev pub round : List ℕ → ℕ → List ℕ
+round v kw =
+    let temp1 = add32 (add32 (add32 (word v 7) (big_sigma1 (word v 4)))
+        (ch (word v 4) (word v 5) (word v 6))) kw in
+    let temp2 = add32 (big_sigma0 (word v 0)) (maj (word v 0) (word v 1) (word v 2)) in
+    [ add32 temp1 temp2, word v 0, word v 1, word v 2, add32 (word v 3) temp1, word v 4, word v 5,
+      word v 6 ]
+
+abbrev pub rounds : List ℕ → List ℕ → List ℕ → List ℕ
+rounds v [] _ = v
+rounds v (k ∷ ks) [] = v
+rounds v (k ∷ ks) (w ∷ ws) = rounds (round v (add32 k w)) ks ws
+
+-- Section 6.2.2, steps 2 to 4, for one block of 64 bytes.
+abbrev pub compress : List ℕ → List ℕ → List ℕ
+compress h block = zip_with add32 h (rounds h K256 (schedule block))
+
+-- `n` blocks, from the start of `bytes`.
+abbrev pub blocks : ℕ → List ℕ → List ℕ → List ℕ
+blocks zero h _ = h
+blocks (suc n) h bytes = blocks n (compress h (take 64 bytes)) (drop 64 bytes)
+
+-- The digest of a message, as 32 bytes.
+abbrev pub sha256 : List ℕ → List ℕ
+sha256 message =
+    let padded = pad 64 8 message in
+    unwords 4 (blocks (length padded / 64) H256 padded)

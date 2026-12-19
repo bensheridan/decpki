@@ -1,0 +1,165 @@
+//! decpki's offline verification of a trust bundle (`decpki/verify.py`), in Rattle.
+//!
+//! `verify` makes the same checks as the Python in the same order, and returns the same outcome,
+//! for every bundle in the strict schema of `schema.rt`; other bundles are `Malformed`. One thing
+//! differs on purpose: the quorum is at least `min_quorum`, which the client chooses. The Python
+//! takes the threshold from the bundle alone, so a forged bundle with threshold 0 and no
+//! signatures passes it even with pinned keys. With `min_quorum` 0 the two agree.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod merkle;
+mod schema;
+
+use cbor::Value;
+use schema::{Bundle, Identity};
+
+ghost { use Rattle.bundle.specs.Verify as twin };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Valid,
+    NotFound,
+    Expired,
+    Tampered,
+    Invalid,
+    QuorumFailure,
+    /// Not canonical CBOR, or not in the schema: where the Python raises `BundleDecodeError`.
+    Malformed,
+}
+
+/// The validators that the client trusts. `Embedded` is the Python's prototype mode, where the
+/// keys in the bundle count, so any bundle that agrees with itself passes.
+pub enum Trust<'a> {
+    Embedded,
+    Pinned(&'a [Vec<u8>]),
+}
+
+fn contains(keys: &[&[u8]], key: &[u8]) -> bool
+    ensures { result ≡ twin.contains keys.now key.now }
+{
+    let mut i = 0;
+    'keys: while i < keys.len() {
+        if keys[i] == key {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn pinned(keys: &[Vec<u8>], key: &[u8]) -> bool
+    ensures { result ≡ twin.contains keys.now key.now }
+{
+    let mut i = 0;
+    'keys: while i < keys.len() {
+        if keys[i].as_slice() == key {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Steps 1 and 2 of the Python: every signature from a trusted key must verify, and the distinct
+/// keys among them are counted. None means that one failed (TAMPERED).
+fn count_signers(bundle: &Bundle, trust: &Trust, signed: &[u8]) -> Option<usize>
+    ensures { result ≡ twin.count_signers bundle.now trust.now signed.now }
+{
+    let mut seen: Vec<&[u8]> = Vec::new();
+    let mut i = 0;
+    'signatures: while i < bundle.signatures.len() {
+        let s = &bundle.signatures[i];
+        i += 1;
+        if let Trust::Pinned(keys) = trust {
+            if !pinned(keys, s.key) {
+                continue;
+            }
+        }
+        if !curve25519::verify(s.key, signed, s.signature) {
+            return None;
+        }
+        if !contains(&seen, s.key) {
+            seen.push(s.key);
+        }
+    }
+    Some(seen.len())
+}
+
+/// The identities sorted by DID, keeping the bundle's order among equal DIDs, as Python's
+/// `sorted` does. An insertion sort of their indices: bundles are small.
+fn by_did(identities: &[Identity]) -> Vec<usize>
+    ensures { result ≡ twin.by_did identities.now }
+{
+    let mut order: Vec<usize> = Vec::with_capacity(identities.len());
+    let mut i = 0;
+    'insert: while i < identities.len() {
+        let mut at = order.len();
+        'find: while at > 0 && merkle::bytes_lt(identities[i].did, identities[order[at - 1]].did) {
+            at -= 1;
+        }
+        order.insert(at, i);
+        i += 1;
+    }
+    order
+}
+
+/// Checks the bundle `raw` and looks up `did` in it, at time `now` in seconds since 1970.
+pub fn verify(raw: &[u8], did: &[u8], trust: &Trust, min_quorum: u64, now: i128) -> Outcome
+    ensures { twin.Verdict raw.now did.now trust.now min_quorum now result }
+{
+    let Some(value) = cbor::decode(raw) else {
+        return Outcome::Malformed;
+    };
+    let Some(bundle) = schema::bundle(&value) else {
+        return Outcome::Malformed;
+    };
+
+    // 1 and 2: signatures over the bundle with `signatures` emptied, and the quorum.
+    let mut signed = Vec::new();
+    cbor::encode_edited(bundle.map, b"signatures", Some(&Value::Array(Vec::new())), &mut signed);
+    let Some(signers) = count_signers(&bundle, trust, &signed) else {
+        return Outcome::Tampered;
+    };
+    let needed = if bundle.threshold > min_quorum as i128 { bundle.threshold } else { min_quorum as i128 };
+    if (signers as i128) < needed {
+        return Outcome::QuorumFailure;
+    }
+
+    // 3: expiry.
+    if bundle.expires_at <= now {
+        return Outcome::Expired;
+    }
+
+    // 4: the Merkle root of every identity's record, in DID order.
+    let order = by_did(&bundle.identities);
+    let mut leaves: Vec<Vec<u8>> = Vec::with_capacity(order.len());
+    let mut k = 0;
+    'leaves: while k < order.len() {
+        leaves.push(schema::record(&bundle.identities[order[k]]));
+        k += 1;
+    }
+    if merkle::root(&leaves).as_slice() != bundle.root {
+        return Outcome::Invalid;
+    }
+
+    // 5: the first identity with this DID, in the bundle's order.
+    let mut j = 0;
+    let found = 'lookup: loop {
+        if j == bundle.identities.len() {
+            return Outcome::NotFound;
+        }
+        if bundle.identities[j].did == did {
+            break 'lookup &bundle.identities[j];
+        }
+        j += 1;
+    };
+
+    // 6: its inclusion proof, against the bundle's root.
+    if merkle::walk(&schema::record(found), &found.proof).as_slice() == bundle.root {
+        Outcome::Valid
+    } else {
+        Outcome::Invalid
+    }
+}

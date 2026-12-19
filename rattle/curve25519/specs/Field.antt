@@ -1,0 +1,62 @@
+-- The integers mod p = 2 ^ 255 - 19 (RFC 7748, RFC 8032 5.1), as natural numbers below p.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub P : ℕ
+P = 2 ^ 255 - 19
+
+-- Little-endian bytes and the number that they stand for.
+abbrev pub le : List ℕ → ℕ
+le [] = 0
+le (b ∷ rest) = b + 256 * le rest
+
+abbrev pub le_bytes : ℕ → ℕ → List ℕ
+le_bytes zero _ = []
+le_bytes (suc n) x = x % 256 ∷ le_bytes n (x / 256)
+
+abbrev pub fadd : ℕ → ℕ → ℕ
+fadd a b = (a + b) % P
+
+abbrev pub fneg : ℕ → ℕ
+fneg a = (P - a % P) % P
+
+abbrev pub fsub : ℕ → ℕ → ℕ
+fsub a b = (a + fneg b) % P
+
+abbrev pub fmul : ℕ → ℕ → ℕ
+fmul a b = a * b % P
+
+-- b ^ e mod p, for e below 2 ^ k, by squaring from the low bit. It computes in about k steps, so
+-- facts about particular numbers, such as `Group.d-is-not-square`, are proved by evaluation.
+abbrev pub pow_bits : ℕ → ℕ → ℕ → ℕ
+pow_bits zero _ _ = 1
+pow_bits (suc k) b e =
+    let rest = pow_bits k (b * b % P) (e / 2) in cond (eqb (e % 2) 1) (b * rest % P) rest
+
+abbrev pub fpow : ℕ → ℕ → ℕ
+fpow b e = pow_bits 256 (b % P) e
+
+-- a ^ (p - 2). For a ≢ 0 mod p it is the inverse, by Fermat, since p is prime.
+abbrev pub finv : ℕ → ℕ
+finv a = fpow a (P - 2)
+
+-- The code's representation: five limbs of 51 bits, which may exceed 51 bits.
+abbrev pub value : List ℕ → ℕ
+value [] = 0
+value (x ∷ rest) = x + 2 ^ 51 * value rest
+
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below bound l = (length l ≡ 5) × ((i : ℕ) → i < 5 → get_or l i 0 < bound)
+
+-- What every `Fe` keeps.
+abbrev pub Tight : List ℕ → Type 0
+Tight l = Below (2 ^ 52) l
+
+-- What `reduce` returns: below 2 ^ 51 but for one carry into the second limb, so below 2p.
+abbrev pub Nearly : List ℕ → Type 0
+Nearly l = Below (2 ^ 51 + 1) l × (value l < 2 * P)

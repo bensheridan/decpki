@@ -1,0 +1,10 @@
+from Prim.Native.Nat use ℕ
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from Rattle.cbor.types use Entry, Simple, Value
+
+-- The key of the last entry so far. The code keeps its encoding in `previous`.
+abbrev pub last_key : List Entry → Value
+last_key [] = Simple 22
+last_key (e ∷ []) = e.key
+last_key (_ ∷ f ∷ rest) = last_key (f ∷ rest)
