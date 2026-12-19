@@ -12,6 +12,17 @@ from .merkle import verify_proof, _leaf_hash
 from .models import TrustBundle
 
 
+# A bundle states its own threshold, but nothing authenticates that number until enough
+# signatures check out: a forged bundle can say "threshold: 0" and carry no signatures.
+# So the client also holds a floor, and the quorum needed is the larger of the two.
+DEFAULT_MIN_QUORUM = 1
+
+
+def required_quorum(bundle_threshold: int, min_quorum: int) -> int:
+    """The number of distinct trusted signers a bundle needs."""
+    return max(bundle_threshold, min_quorum)
+
+
 class Outcome(str, Enum):
     VALID = "valid"
     NOT_FOUND = "not_found"
@@ -33,13 +44,15 @@ class VerifyResult:
 def verify_bundle_integrity(
     bundle: TrustBundle,
     trusted_validator_pubkeys: list[bytes] | None = None,
+    min_quorum: int = DEFAULT_MIN_QUORUM,
 ) -> tuple[bool, str]:
     """Verify a bundle's validator quorum signatures and Merkle root.
 
     When trusted_validator_pubkeys is given, only signatures from those pinned
     keys count toward the threshold; otherwise the keys embedded in the bundle
     are trusted (prototype mode — a forged bundle passes if self-consistent).
-    Duplicate signatures from the same validator count once. Expiry is NOT
+    Duplicate signatures from the same validator count once. The quorum is the
+    bundle's threshold or min_quorum, whichever is larger. Expiry is NOT
     checked here — callers must check bundle.expires_at at time of use.
 
     Returns (ok, message).
@@ -74,10 +87,11 @@ def verify_bundle_integrity(
             return False, f"signature verification failed for {sig.validator_did}"
         valid_signers.add(sig.validator_pubkey)
 
-    if len(valid_signers) < bundle.threshold:
+    needed = required_quorum(bundle.threshold, min_quorum)
+    if len(valid_signers) < needed:
         return False, (
             f"quorum failure: {len(valid_signers)} valid signature(s) from distinct"
-            f" trusted validators, threshold is {bundle.threshold}"
+            f" trusted validators, {needed} required"
         )
 
     active_sorted = sorted(bundle.identities, key=lambda e: e.record.did)
@@ -92,6 +106,7 @@ def verify(
     bundle_path: str | Path,
     did: str,
     trusted_validator_pubkeys: list[bytes] | None = None,
+    min_quorum: int = DEFAULT_MIN_QUORUM,
 ) -> VerifyResult:
     raw = Path(bundle_path).read_bytes()
     bundle = deserialise_bundle(raw)
@@ -139,13 +154,15 @@ def verify(
             )
         valid_signers.add(sig.validator_pubkey)
 
-    # 2. Quorum check — distinct trusted validators only
-    if len(valid_signers) < bundle.threshold:
+    # 2. Quorum check — distinct trusted validators only, and never fewer than
+    # the client's own floor.
+    needed = required_quorum(bundle.threshold, min_quorum)
+    if len(valid_signers) < needed:
         return result(
             Outcome.QUORUM_FAILURE,
             msg=(
                 f"QUORUM FAILURE: bundle has {len(valid_signers)} valid signature(s)"
-                f" from distinct trusted validators, threshold is {bundle.threshold}"
+                f" from distinct trusted validators, {needed} required"
             ),
         )
 
