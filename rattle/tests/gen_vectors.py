@@ -24,6 +24,11 @@ from decpki.merkle import _leaf_hash, build_tree, get_proof, get_root  # noqa: E
 from decpki.models import IdentityLog, IdentityRecord, ValidatorNode  # noqa: E402
 from decpki.quorum import register_identity  # noqa: E402
 
+import inspect  # noqa: E402
+
+if "min_quorum" not in inspect.signature(py_verify).parameters:
+    sys.exit("decpki's verify has no min_quorum: use a checkout with the quorum floor fix (PR #1, 6e0d022)")
+
 rng = random.Random(int(os.environ.get("SEED", "1")))
 lines = []
 
@@ -282,7 +287,8 @@ for size in [0, 1, 2, 3, 5, 8]:
         bad[rng.randrange(len(bad))] ^= 1 << rng.randrange(8)
         bundle_case(bytes(bad), dids[0], pk[:3] if rng.random() < 0.5 else None)
 
-# The forgery: no signature, threshold 0, pinned keys. The Python says VALID.
+# The forgery: no signature, threshold 0, pinned keys. Before decpki added its floor, the Python
+# said VALID. The bundle case checks that both refuse it now; the forged case checks floor 0 and 1.
 rec = IdentityRecord(did="did:evil", public_key=b"\x11" * 32, issued_at=1, issued_by=[])
 leaf = serialise_record(rec)
 tree = build_tree([leaf])

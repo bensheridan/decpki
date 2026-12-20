@@ -7,7 +7,7 @@
 //! `--trusted-key` takes a key in hex only; the Python also takes a key file.
 //!
 //! `--min-quorum` defaults to 1: a bundle needs at least one valid signature from a trusted key,
-//! whatever threshold it states. Pass 0 to get the Python's behaviour.
+//! whatever threshold it states. Pass 0 for the old behaviour. decpki's `--min-quorum` works the same way.
 
 use bundle::{verify, Outcome, Trust};
 use std::time::SystemTime;

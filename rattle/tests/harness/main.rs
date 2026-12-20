@@ -71,7 +71,8 @@ fn main() {
                 };
                 let trust = match &pins { None => Trust::Embedded, Some(p) => Trust::Pinned(p) };
                 let now: i128 = f[4].parse().unwrap();
-                let got = name(verify(&unhex(f[1]), &unhex(f[2]), &trust, 0, now));
+                let got = name(verify(&unhex(f[1]), &unhex(f[2]), &trust, 1, now));
+                // A floor of 1, the default on both sides since decpki's quorum fix (PR #1).
                 // Bundles that aren't canonical CBOR, or are outside the strict schema, are refused on
                 // purpose. The Python's answer is what the Rattle code must give for all others.
                 let (python, canonical, schema) = (f[5], f[6] == "1", f[7] == "1");

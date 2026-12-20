@@ -1,5 +1,5 @@
 -- The twin of decpki's `verify` (decpki/verify.py), step by step, for a bundle in the strict schema.
--- `min_quorum` is the client's floor on the threshold. With 0, this is the Python.
+-- `min_quorum` is the client's floor on the threshold. With 0, this is the Python before its quorum fix.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from native.Bool use eqb
