@@ -1,0 +1,41 @@
+-- UTF-8, RFC 3629 section 4, as a test on bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub between : ℕ → ℕ → ℕ → Bool
+between low high b = leb low b && leb b high
+
+abbrev pub width : ℕ → ℕ
+width lead =
+    cond (ltb lead 0x80) 1
+      (cond (between 0xc2 0xdf lead) 2
+        (cond (between 0xe0 0xef lead) 3 (cond (between 0xf0 0xf4 lead) 4 0)))
+
+abbrev pub second_ok : ℕ → ℕ → Bool
+second_ok lead second =
+    cond (eqb lead 0xe0) (between 0xa0 0xbf second)
+      (cond (eqb lead 0xed) (between 0x80 0x9f second)
+        (cond (eqb lead 0xf0) (between 0x90 0xbf second)
+          (cond (eqb lead 0xf4) (between 0x80 0x8f second) (between 0x80 0xbf second))))
+
+abbrev pub continuations : List ℕ → Bool
+continuations [] = true
+continuations (b ∷ rest) = between 0x80 0xbf b && continuations rest
+
+-- `fuel` is at least the number of characters left.
+abbrev pub chars : ℕ → List ℕ → Bool
+chars zero _ = true
+chars (suc fuel) [] = true
+chars (suc fuel) (lead ∷ rest) =
+    let w = width lead in
+    cond (eqb w 1) (chars fuel rest)
+      (cond (eqb w 0 || ltb (length rest) (w - 1)) false
+        (second_ok lead (get_or rest 0 0) && continuations (take (w - 2) (drop 1 rest))
+          && chars fuel (drop (w - 1) rest)))
+
+abbrev pub utf8 : List ℕ → Bool
+utf8 bytes = chars (length bytes) bytes

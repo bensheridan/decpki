@@ -1,0 +1,220 @@
+//! The strict schema of a trust bundle: exactly the keys that `decpki/bundle.py` writes, with the
+//! types that it writes. In this schema, the Python's re-serialisation of a decoded bundle is the
+//! bundle's own map with one entry changed (`Verify.antt` relies on that, and the tests check it):
+//!
+//! - what the validators sign is the bundle with `signatures` set to [], and
+//! - a Merkle leaf is an identity's map without `proof`.
+//!
+//! The Python accepts more: missing optional keys, extra keys, any type where it doesn't look.
+//! Those bundles are `Malformed` here.
+
+use cbor::{Entry, Value};
+
+ghost { use Rattle.bundle.specs.Schema as spec };
+
+#[derive(Drop)]
+pub struct Signature<'a> {
+    pub key: &'a [u8],
+    pub signature: &'a [u8],
+}
+
+#[derive(Drop)]
+pub struct Step<'a> {
+    /// The sibling is on the left ("left"), or on the right ("right").
+    pub left: bool,
+    pub hash: &'a [u8],
+}
+
+#[derive(Drop)]
+pub struct Identity<'a> {
+    pub did: &'a [u8],
+    /// The identity's whole map, with its proof.
+    pub map: &'a [Entry],
+    pub proof: Vec<Step<'a>>,
+}
+
+#[derive(Drop)]
+pub struct Bundle<'a> {
+    pub map: &'a [Entry],
+    pub expires_at: i128,
+    pub threshold: i128,
+    pub root: &'a [u8],
+    pub identities: Vec<Identity<'a>>,
+    pub signatures: Vec<Signature<'a>>,
+}
+
+fn int(v: &Value) -> Option<i128>
+    ensures { result ≡ spec.int v.now }
+{
+    match v {
+        Value::Unsigned(n) => Some(*n as i128),
+        Value::Negative(n) => Some(-1 - *n as i128),
+        _ => None,
+    }
+}
+
+fn bytes(v: &Value) -> Option<&[u8]>
+    ensures { result ≡ spec.bytes v.now }
+{
+    match v {
+        Value::Bytes(b) => Some(b.as_slice()),
+        _ => None,
+    }
+}
+
+fn text(v: &Value) -> Option<&[u8]>
+    ensures { result ≡ spec.text v.now }
+{
+    match v {
+        Value::Text(t) => Some(t.as_slice()),
+        _ => None,
+    }
+}
+
+fn int_or_null(v: &Value) -> bool
+    ensures { result ≡ spec.int_or_null v.now }
+{
+    match v {
+        Value::Simple(22) => true,
+        _ => int(v).is_some(),
+    }
+}
+
+fn texts(v: &Value) -> bool
+    ensures { result ≡ spec.texts v.now }
+{
+    let Value::Array(items) = v else { return false };
+    let mut i = 0;
+    'items: while i < items.len() {
+        if text(&items[i]).is_none() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A map with exactly these keys. A canonical map has no key twice, so the counts suffice.
+fn keyed<'a>(v: &'a Value, names: &[&[u8]]) -> Option<&'a [Entry]>
+    ensures { result ≡ spec.keyed v.now names.now }
+{
+    let Value::Map(entries) = v else { return None };
+    if entries.len() != names.len() {
+        return None;
+    }
+    let mut i = 0;
+    'names: while i < names.len() {
+        if Value::field(entries, names[i]).is_none() {
+            return None;
+        }
+        i += 1;
+    }
+    Some(entries.as_slice())
+}
+
+/// The field `name` of a map that `keyed` has checked.
+fn get<'a>(entries: &'a [Entry], name: &[u8]) -> Option<&'a Value>
+    ensures { result ≡ specs.Schema.field entries.now name.now }
+{
+    Value::field(entries, name)
+}
+
+fn step(v: &Value) -> Option<Step<'_>>
+    ensures { result ≡ spec.step v.now }
+{
+    let m = keyed(v, &[b"h", b"s"])?;
+    let hash = bytes(get(m, b"h")?)?;
+    let side = text(get(m, b"s")?)?;
+    let left = if side == b"left" {
+        true
+    } else if side == b"right" {
+        false
+    } else {
+        return None;
+    };
+    Some(Step { left, hash })
+}
+
+fn identity(v: &Value) -> Option<Identity<'_>>
+    ensures { result ≡ spec.identity v.now }
+{
+    let m = keyed(v, &[b"did", b"issued_at", b"issued_by", b"meta", b"proof", b"pubkey", b"revoked_at", b"valid_until"])?;
+    let did = text(get(m, b"did")?)?;
+    int(get(m, b"issued_at")?)?;
+    if !texts(get(m, b"issued_by")?) {
+        return None;
+    }
+    let Value::Map(_) = get(m, b"meta")? else { return None };
+    bytes(get(m, b"pubkey")?)?;
+    if !int_or_null(get(m, b"revoked_at")?) || !int_or_null(get(m, b"valid_until")?) {
+        return None;
+    }
+
+    let p = keyed(get(m, b"proof")?, &[b"leaf", b"root", b"siblings"])?;
+    bytes(get(p, b"leaf")?)?;
+    bytes(get(p, b"root")?)?;
+    let Value::Array(siblings) = get(p, b"siblings")? else { return None };
+    let mut proof = Vec::with_capacity(siblings.len());
+    let mut i = 0;
+    'siblings: while i < siblings.len() {
+        proof.push(step(&siblings[i])?);
+        i += 1;
+    }
+    Some(Identity { did, map: m, proof })
+}
+
+fn signature(v: &Value) -> Option<Signature<'_>>
+    ensures { result ≡ spec.signature v.now }
+{
+    let m = keyed(v, &[b"sig", b"val_did", b"val_pk"])?;
+    let signature = bytes(get(m, b"sig")?)?;
+    text(get(m, b"val_did")?)?;
+    let key = bytes(get(m, b"val_pk")?)?;
+    Some(Signature { key, signature })
+}
+
+/// The bundle, if it is in the schema.
+pub fn bundle(v: &Value) -> Option<Bundle<'_>>
+    ensures { result ≡ spec.bundle v.now }
+{
+    let m = keyed(v, &[
+        b"expires_at", b"fmt_ver", b"identities", b"issued_at", b"signatures", b"snap_block",
+        b"snap_root", b"threshold", b"val_set",
+    ])?;
+    let Value::Unsigned(1) = get(m, b"fmt_ver")? else { return None };
+    let expires_at = int(get(m, b"expires_at")?)?;
+    int(get(m, b"issued_at")?)?;
+    int(get(m, b"snap_block")?)?;
+    let threshold = int(get(m, b"threshold")?)?;
+    let root = bytes(get(m, b"snap_root")?)?;
+    if !texts(get(m, b"val_set")?) {
+        return None;
+    }
+
+    let Value::Array(items) = get(m, b"identities")? else { return None };
+    let mut identities = Vec::with_capacity(items.len());
+    let mut i = 0;
+    'identities: while i < items.len() {
+        identities.push(identity(&items[i])?);
+        i += 1;
+    }
+
+    let Value::Array(sigs) = get(m, b"signatures")? else { return None };
+    let mut signatures = Vec::with_capacity(sigs.len());
+    let mut j = 0;
+    'signatures: while j < sigs.len() {
+        signatures.push(signature(&sigs[j])?);
+        j += 1;
+    }
+
+    Some(Bundle { map: m, expires_at, threshold, root, identities, signatures })
+}
+
+/// What a Merkle leaf is: the identity's record, its map without `proof`.
+pub fn record(identity: &Identity) -> Vec<u8>
+    ensures { result ≡ spec.record identity.now }
+{
+    let mut out = Vec::new();
+    cbor::encode_edited(identity.map, b"proof", None, &mut out);
+    out
+}

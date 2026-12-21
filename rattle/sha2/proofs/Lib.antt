@@ -1,0 +1,6 @@
+-- The proofs of the crate. Loop invariants are in Invariants.antt; the default tactic tries every
+-- goal that has no answer here.
+-- NOT YET CHECKED (see the top README): what is left to answer is listed in PROOF-STATUS.md.
+
+pub mod Padding
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as default_tactic

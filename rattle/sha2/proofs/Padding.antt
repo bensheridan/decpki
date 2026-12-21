@@ -1,0 +1,40 @@
+-- Why the code's two buffers (whole blocks of the data, then `tail`) are the padded message.
+-- Statements only: each `?` is an open proof (see the top README's "What is proved").
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.List use drop, length, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+from Rattle.sha2.specs.Bytes use be, pad
+use Rattle.sha2.specs.Sha256 as s256
+use Rattle.sha2.specs.Sha512 as s512
+
+-- What follows the whole blocks: the rest of the data, 0x80, zeros, and the length.
+abbrev pub tail : (block size : ℕ) → List ℕ → List ℕ
+tail block size data = drop (block * (length data / block)) (pad block size data)
+
+-- The tail is one block or two.
+pub tail-length-256 : (data : List ℕ) →
+    ((length data % 64 < 56) × (length (tail 64 8 data) ≡ 64))
+    ⊎ ((56 ≤ length data % 64) × (length (tail 64 8 data) ≡ 128))
+tail-length-256 data = ?tail-length-256
+
+-- Hashing is a left fold over blocks, so it splits where the data's whole blocks end.
+pub blocks-split-256 : (m n : ℕ) (h bytes : List ℕ) →
+    s256.blocks (m + n) h bytes ≡ s256.blocks n (s256.blocks m h bytes) (drop (64 * m) bytes)
+blocks-split-256 zero n h bytes = ?split-zero
+blocks-split-256 (suc m) n h bytes = ?split-suc
+
+-- The whole blocks of the data are those of its padding.
+pub blocks-of-pad-256 : (h data : List ℕ) →
+    s256.blocks (length data / 64) h (pad 64 8 data) ≡ s256.blocks (length data / 64) h data
+blocks-of-pad-256 h data = ?blocks-of-pad
+
+pub blocks-split-512 : (m n : ℕ) (h bytes : List ℕ) →
+    s512.blocks (m + n) h bytes ≡ s512.blocks n (s512.blocks m h bytes) (drop (128 * m) bytes)
+blocks-split-512 m n h bytes = ?split-512
+
+pub blocks-of-pad-512 : (h data : List ℕ) →
+    s512.blocks (length data / 128) h (pad 128 16 data) ≡ s512.blocks (length data / 128) h data
+blocks-of-pad-512 h data = ?blocks-of-pad-512

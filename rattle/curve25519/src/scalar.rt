@@ -1,0 +1,101 @@
+//! Integers mod L, the order of the base point, as four 64-bit words. Verification only needs to
+//! read a scalar (S, which must be below L) and to reduce a 512-bit hash mod L.
+
+use std::marker::Model;
+use crate::constants::L;
+
+ghost { from Rattle.curve25519.specs.Field use le };
+ghost { from Rattle.curve25519.specs.Scalar use words_value };
+ghost { use Rattle.curve25519.specs.Constants as k };
+
+#[derive(Clone, Copy)]
+pub struct Scalar {
+    w: [u64; 4],
+    ghost below: { words_value w < k.L },
+}
+
+impl Model for Scalar {
+    ghost Value = { ℕ };
+    ghost Scalar = { λ w. words_value w };
+}
+
+/// Whether `w` is at least L, comparing from the top word.
+fn at_least_l(w: &[u64; 4]) -> bool
+    ensures { result ≡ leb k.L (words_value w.now) }
+{
+    let mut i = 4;
+    'words: while i > 0 {
+        i -= 1;
+        if w[i] != L[i] {
+            return w[i] > L[i];
+        }
+    }
+    true
+}
+
+/// `w - L`, for `w` at least L.
+fn minus_l(w: [u64; 4]) -> [u64; 4]
+    requires { k.L ≤ words_value w }
+    ensures { words_value result ≡ words_value w - k.L }
+{
+    let mut out = [0u64; 4];
+    let mut borrow: u128 = 0;
+    let mut i = 0;
+    'words: while i < 4 {
+        let t = (w[i] as u128) + (1 << 64) - (L[i] as u128) - borrow;
+        out[i] = (t & 0xffff_ffff_ffff_ffff) as u64;
+        borrow = 1 - (t >> 64);
+        i += 1;
+    }
+    out
+}
+
+impl Scalar {
+    /// RFC 8032 5.1.7, step 1: S as a little-endian number, if it is below L.
+    pub fn from_canonical_bytes(b: &[u8; 32]) -> Option<Scalar>
+        ensures { elim result [ Some s ↦ (le b.now < k.L) × (s ≡ le b.now) | None ↦ k.L ≤ le b.now ] }
+    {
+        let mut w = [0u64; 4];
+        let mut i = 0;
+        'words: while i < 4 {
+            let j = 8 * i;
+            w[i] = u64::from_le_bytes([b[j], b[j + 1], b[j + 2], b[j + 3], b[j + 4], b[j + 5], b[j + 6], b[j + 7]]);
+            i += 1;
+        }
+        if at_least_l(&w) {
+            return None;
+        }
+        Some(Scalar { w })
+    }
+
+    /// A 64-byte hash as a little-endian number, mod L: long division one bit at a time, from the
+    /// top. The remainder stays below L, so twice it plus one fits in 254 bits.
+    pub fn reduce_wide(b: &[u8; 64]) -> Scalar
+        ensures { result ≡ le b.now % k.L }
+    {
+        let mut r = [0u64; 4];
+        let mut i = 512;
+        'bits: while i > 0 {
+            i -= 1;
+            let bit = ((b[i / 8] >> (i % 8)) & 1) as u64;
+            r = [
+                (r[0] << 1) | bit,
+                (r[1] << 1) | (r[0] >> 63),
+                (r[2] << 1) | (r[1] >> 63),
+                (r[3] << 1) | (r[2] >> 63),
+            ];
+            if at_least_l(&r) {
+                r = minus_l(r);
+            }
+        }
+        Scalar { w: r }
+    }
+
+    /// Bit `i`, counting from the least significant.
+    pub fn bit(&self, i: usize) -> bool
+        requires { i < 256 }
+        ensures { result ≡ eqb (self.now / 2 ^ i % 2) 1 }
+    {
+        (self.w[i / 64] >> (i % 64)) & 1 == 1
+    }
+}

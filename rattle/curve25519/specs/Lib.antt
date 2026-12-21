@@ -1,0 +1,6 @@
+-- What the crate claims: `verify` is RFC 8032's check, in Ed25519.antt.
+pub mod Constants
+pub mod Field
+pub mod Scalar
+pub mod Curve
+pub mod Ed25519

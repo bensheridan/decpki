@@ -1,0 +1,35 @@
+-- Bytes and big-endian words, as FIPS 180-4 reads them. A byte string is a list of numbers below 256.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.List use drop, length, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- The low `n` bytes of `x`, most significant first.
+abbrev pub be : ℕ → ℕ → List ℕ
+be zero _ = []
+be (suc n) x = be n (x / 256) ++ [ x % 256 ]
+
+-- The number that bytes stand for, most significant first. `acc` is what came before.
+abbrev pub from_be_acc : ℕ → List ℕ → ℕ
+from_be_acc acc [] = acc
+from_be_acc acc (b ∷ rest) = from_be_acc (acc * 256 + b) rest
+
+abbrev pub from_be : List ℕ → ℕ
+from_be bytes = from_be_acc 0 bytes
+
+-- `n` words of `k` bytes each, from the start of `bytes`.
+abbrev pub words : ℕ → ℕ → List ℕ → List ℕ
+words zero _ _ = []
+words (suc n) k bytes = from_be (take k bytes) ∷ words n k (drop k bytes)
+
+-- Each word as `k` bytes, one after another.
+abbrev pub unwords : ℕ → List ℕ → List ℕ
+unwords _ [] = []
+unwords k (w ∷ rest) = be k w ++ unwords k rest
+
+-- Section 5.1: append one bit, then zeros, then the message's length in bits as `size` bytes, so
+-- that the total is a multiple of `block`.
+abbrev pub pad : (block size : ℕ) → List ℕ → List ℕ
+pad block size message =
+    let zeros = (block - (length message + 1 + size) % block) % block in
+    message ++ [ 0x80 ] ++ replicate zeros 0 ++ be size (8 * length message)

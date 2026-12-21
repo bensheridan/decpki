@@ -1,0 +1,22 @@
+//! Ed25519 verification (RFC 8032, 5.1.7), over Curve25519 in Edwards form.
+//!
+//! The spec in `specs/` works in affine coordinates over the integers mod p, with a field inverse
+//! in every addition: short and close to the RFC. The code uses 51-bit limbs and extended
+//! coordinates, the usual fast representation. The contracts join the two, so the proof carries
+//! the algebra that makes the fast formulas right.
+//!
+//! Verification only handles public data, so nothing here tries to run in constant time.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod constants;
+mod field;
+mod scalar;
+mod point;
+mod ed25519;
+
+pub use ed25519::verify;
+pub use field::Fe;
+pub use point::Point;
+pub use scalar::Scalar;

@@ -1,0 +1,5 @@
+-- What the crate claims: the digests of FIPS 180-4.
+pub mod Constants
+pub mod Bytes
+pub mod Sha256
+pub mod Sha512

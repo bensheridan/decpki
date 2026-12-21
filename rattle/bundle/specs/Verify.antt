@@ -1,0 +1,103 @@
+-- The twin of decpki's `verify` (decpki/verify.py), step by step, for a bundle in the strict schema.
+-- `min_quorum` is the client's floor on the threshold. With 0, this is the Python before its quorum fix.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use None, Option, Some, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Integer use ltb_z
+from Rattle.cbor.types use Array, Value
+from Rattle.cbor.specs.Cbor use Canonical, edit, encode, map_of, same_bytes
+from Rattle.bundle.types use
+    Embedded, Expired, Invalid, Malformed, NotFound, Pinned, QuorumFailure, Tampered, Valid,
+    Outcome, Trust, schema-Bundle as Bundle, schema-Identity as Identity, schema-Signature as Signature
+from Rattle.bundle.specs.Merkle use bytes_lt, leaf_hash, root, walk
+from Rattle.bundle.specs.Schema use bundle, record
+from Rattle.curve25519.specs.Ed25519 use verify as ed25519
+
+abbrev pub contains : List (List ℕ) → List ℕ → Bool
+contains [] _ = false
+contains (k ∷ rest) key = same_bytes k key || contains rest key
+
+abbrev pub trusted : Trust → List ℕ → Bool
+trusted Embedded _ = true
+trusted (Pinned keys) key = contains keys key
+
+-- Steps 1 and 2: a signature from a trusted key that fails is TAMPERED (None); the others count
+-- once per key.
+abbrev pub tally : Trust → List ℕ → List Signature → List (List ℕ) → Option ℕ
+tally _ _ [] seen = Some (length seen)
+tally trust signed (s ∷ rest) seen =
+    cond (not (trusted trust s.key)) (tally trust signed rest seen)
+      (cond (not (ed25519 s.key signed s.signature)) None
+        (tally trust signed rest (cond (contains seen s.key) seen (seen ++ [ s.key ]))))
+
+-- What the validators signed: the bundle's map with `signatures` set to [].
+abbrev pub signed : Bundle → List ℕ
+signed b = encode (map_of (edit b.map "signatures" (Some (Array []))))
+
+abbrev pub count_signers : Bundle → Trust → List ℕ → Option ℕ
+count_signers b trust bytes = tally trust bytes b.signatures []
+
+-- Python's `sorted(..., key=did)`, which is stable: insertion from the back, as the code does it.
+-- `order` is reversed, the last index first.
+-- The DID of identity i. Indices come from `range`, so the default is never read.
+abbrev pub did_at : List Identity → ℕ → List ℕ
+did_at [] _ = []
+did_at (x ∷ rest) zero = x.did
+did_at (x ∷ rest) (suc i) = did_at rest i
+
+abbrev pub insert_back : List Identity → ℕ → List ℕ → List ℕ
+insert_back ids i [] = [ i ]
+insert_back ids i (j ∷ rest) =
+    cond (bytes_lt (did_at ids i) (did_at ids j)) (j ∷ insert_back ids i rest) (i ∷ j ∷ rest)
+
+abbrev pub sort_from : List Identity → ℕ → ℕ → List ℕ → List ℕ
+sort_from ids zero _ order = order
+sort_from ids (suc n) i order = sort_from ids n (i + 1) (insert_back ids i order)
+
+abbrev pub by_did : List Identity → List ℕ
+by_did ids = reverse (sort_from ids (length ids) 0 [])
+
+abbrev pub record_at : List Identity → ℕ → List ℕ
+record_at [] _ = []
+record_at (x ∷ rest) zero = record x
+record_at (x ∷ rest) (suc i) = record_at rest i
+
+abbrev pub leaves : List Identity → List ℕ → List (List ℕ)
+leaves ids [] = []
+leaves ids (i ∷ rest) = record_at ids i ∷ leaves ids rest
+
+-- Step 5: the first identity with this DID.
+abbrev pub lookup : List Identity → List ℕ → Option Identity
+lookup [] _ = None
+lookup (i ∷ rest) did = cond (same_bytes i.did did) (Some i) (lookup rest did)
+
+abbrev pub max_z : ℤ → ℤ → ℤ
+max_z a b = cond (ltb_z b a) a b
+
+abbrev pub judge : Bundle → List ℕ → Trust → ℕ → ℤ → Outcome
+judge b did trust floor now =
+    elim (count_signers b trust (signed b)) [
+      | None ↦ Tampered
+      | Some count ↦
+          cond (ltb_z (pos count) (max_z b.threshold (pos floor))) QuorumFailure
+          (cond (not (ltb_z now b.expires_at)) Expired
+          (cond (not (same_bytes (root (leaves b.identities (by_did b.identities))) b.root)) Invalid
+          (elim (lookup b.identities did) [
+            | None ↦ NotFound
+            | Some i ↦ cond (same_bytes (walk (leaf_hash (record i)) i.proof) b.root) Valid Invalid
+          ])))
+    ]
+
+-- What `verify` claims: either `raw` encodes a canonical value, which the twin judges (Malformed
+-- if it is outside the schema), or no canonical value encodes to `raw`, and it is Malformed.
+abbrev pub Verdict : List ℕ → List ℕ → Trust → ℕ → ℤ → Outcome → Type 0
+Verdict raw did trust floor now out =
+    ((v : Value) × Canonical v × (encode v ≡ raw)
+       × (out ≡ elim (bundle v) [ None ↦ Malformed | Some b ↦ judge b did trust floor now ]))
+    ⊎ ((out ≡ Malformed) × ((v : Value) → Canonical v → encode v ≢ raw))

@@ -1,0 +1,18 @@
+-- Why the decoder's contract pins down one value: canonical encodings are prefix-free and
+-- injective. Statements only; each `?` is an open proof (PROOF-STATUS.md).
+
+from Prim.Native.Nat use ℕ
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+from Rattle.cbor.types use Value
+from Rattle.cbor.specs.Cbor use Fits, enc
+
+-- No encoding of a canonical value is a proper prefix of another's, since the head says how long
+-- the item is. This is what lets `item` stop where an item ends, and what makes maps' key order
+-- a function of their keys.
+pub prefix_free : (fuel : ℕ) (v w : Value) (rest rest' : List ℕ) → Fits fuel v → Fits fuel w →
+    enc fuel v ++ rest ≡ enc fuel w ++ rest' → (v ≡ w) × (rest ≡ rest')
+prefix_free fuel v w rest rest' fits_v fits_w same = ?prefix_free
+
+pub injective : (fuel : ℕ) (v w : Value) → Fits fuel v → Fits fuel w → enc fuel v ≡ enc fuel w → v ≡ w
+injective fuel v w fits_v fits_w same = ?injective

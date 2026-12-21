@@ -1,0 +1,8 @@
+-- Scalars: four little-endian 64-bit words, and L, the order of the base point.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub words_value : List ℕ → ℕ
+words_value [] = 0
+words_value (w ∷ rest) = w + 2 ^ 64 * words_value rest

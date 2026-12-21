@@ -1,0 +1,143 @@
+-- Canonical CBOR. `enc` is the encoding of RFC 8949 3 with the shortest heads, and `Canonical`
+-- says which values are canonical: valid text, maps with keys in order, and few enough nested
+-- containers. The decoder's contract, `Decodes`, is stated with these alone.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use None, Option, Some
+from Rattle.cbor.types use Array, Bytes, Map, Negative, Simple, Text, Unsigned, Value, Entry
+from Rattle.cbor.specs.Utf8 use utf8
+from Rattle.sha2.specs.Bytes use be
+from RattleGenerated.Prelude use ⊤
+
+-- The shortest head of major type `major` for the argument `n`, which is below 2 ^ 64.
+abbrev pub head : ℕ → ℕ → List ℕ
+head major n =
+    cond (ltb n 24) [ 32 * major + n ]
+      (cond (ltb n 256) [ 32 * major + 24, n ]
+        (cond (ltb n 65536) ((32 * major + 25) ∷ be 2 n)
+          (cond (ltb n (2 ^ 32)) ((32 * major + 26) ∷ be 4 n) ((32 * major + 27) ∷ be 8 n))))
+
+abbrev pub concat_map {ℓ} : {A : Type ℓ} → (A → List ℕ) → List A → List ℕ
+concat_map _ [] = []
+concat_map f (x ∷ rest) = f x ++ concat_map f rest
+
+-- The encoding, for items at most `fuel - 1` containers deep.
+abbrev pub enc : ℕ → Value → List ℕ
+enc zero _ = []
+enc (suc f) (Unsigned n) = head 0 n
+enc (suc f) (Negative n) = head 1 n
+enc (suc f) (Bytes b) = head 2 (length b) ++ b
+enc (suc f) (Text t) = head 3 (length t) ++ t
+enc (suc f) (Array items) = head 4 (length items) ++ concat_map (enc f) items
+enc (suc f) (Map entries) = head 5 (length entries) ++ concat_map (λ e. enc f e.key ++ enc f e.value) entries
+enc (suc f) (Simple s) = [ 224 + s ]
+
+-- Canonical key order: shorter encodings first, then bytewise (RFC 7049 3.9).
+abbrev pub bytes_lt : List ℕ → List ℕ → Bool
+bytes_lt [] [] = false
+bytes_lt [] (_ ∷ _) = true
+bytes_lt (_ ∷ _) [] = false
+bytes_lt (a ∷ x) (b ∷ y) = ltb a b || (eqb a b && bytes_lt x y)
+
+abbrev pub key_lt : List ℕ → List ℕ → Bool
+key_lt previous next =
+    ltb (length previous) (length next) || (eqb (length previous) (length next) && bytes_lt previous next)
+
+abbrev pub sorted : List (List ℕ) → Bool
+sorted [] = true
+sorted (_ ∷ []) = true
+sorted (a ∷ b ∷ rest) = key_lt a b && sorted (b ∷ rest)
+
+abbrev pub all {ℓ} : {A : Type ℓ} → (A → Bool) → List A → Bool
+all _ [] = true
+all p (x ∷ rest) = p x && all p rest
+
+abbrev pub map_list {ℓ κ} : {A : Type ℓ} {B : Type κ} → (A → B) → List A → List B
+map_list _ [] = []
+map_list f (x ∷ rest) = f x ∷ map_list f rest
+
+-- Whether a value at `fuel - 1` containers from the limit is canonical.
+abbrev pub ok : ℕ → Value → Bool
+ok zero _ = false
+ok (suc f) (Unsigned n) = ltb n (2 ^ 64)
+ok (suc f) (Negative n) = ltb n (2 ^ 64)
+ok (suc f) (Bytes b) = true
+ok (suc f) (Text t) = utf8 t
+ok (suc zero) (Array _) = false
+ok (suc (suc f)) (Array items) = all (ok (suc f)) items
+ok (suc zero) (Map _) = false
+ok (suc (suc f)) (Map entries) =
+    all (λ e. ok (suc f) e.key && ok (suc f) e.value) entries
+      && sorted (map_list (λ e. enc (suc f) e.key) entries)
+ok (suc f) (Simple s) = leb 20 s && leb s 22
+
+abbrev pub Fits : ℕ → Value → Type 0
+Fits fuel v = ok fuel v ≡ true
+
+abbrev pub Canonical : Value → Type 0
+Canonical v = Fits 65 v
+
+abbrev pub encode : Value → List ℕ
+encode v = enc 65 v
+
+-- The decoder's contract: it finds the canonical value that encodes to the input, or there is none.
+-- `encode` is injective on canonical values (`Unique.injective`), so the value is unique.
+abbrev pub Decodes : List ℕ → Option Value → Type 0
+Decodes bytes (Some v) = Canonical v × (encode v ≡ bytes)
+Decodes bytes None = (v : Value) → Canonical v → encode v ≢ bytes
+
+-- What one step of the decoder claims: it read a head, an item or `n` bytes from the front.
+abbrev pub ReadsHead : List ℕ → List ℕ → Option (ℕ × ℕ) → Type 0
+ReadsHead before after (Some h) = (h.0 < 8) × (h.1 < 2 ^ 64) × (before ≡ head h.0 h.1 ++ after)
+ReadsHead before after None = (m n : ℕ) (rest : List ℕ) → m < 8 → n < 2 ^ 64 → before ≢ head m n ++ rest
+
+abbrev pub ReadsBytes : List ℕ → List ℕ → ℕ → Option (List ℕ) → Type 0
+ReadsBytes before after n (Some b) = (length b ≡ n) × (before ≡ b ++ after)
+ReadsBytes before after n None = length before < n
+
+abbrev pub ReadsItem : ℕ → List ℕ → List ℕ → Option Value → Type 0
+ReadsItem fuel before after (Some v) = Fits fuel v × (before ≡ enc fuel v ++ after)
+ReadsItem fuel before after None =
+    (v : Value) (rest : List ℕ) → Fits fuel v → before ≢ enc fuel v ++ rest
+
+-- Map entries, looked up and edited by a text key.
+abbrev pub same_bytes : List ℕ → List ℕ → Bool
+same_bytes [] [] = true
+same_bytes [] (_ ∷ _) = false
+same_bytes (_ ∷ _) [] = false
+same_bytes (a ∷ x) (b ∷ y) = eqb a b && same_bytes x y
+
+abbrev pub is_key : Entry → List ℕ → Bool
+is_key e key = elim e.key [
+    | Unsigned _ ↦ false
+    | Negative _ ↦ false
+    | Bytes _ ↦ false
+    | Text name ↦ same_bytes name key
+    | Array _ ↦ false
+    | Map _ ↦ false
+    | Simple _ ↦ false
+  ]
+
+abbrev pub field : List Entry → List ℕ → Option Value
+field [] _ = None
+field (e ∷ rest) key = cond (is_key e key) (Some e.value) (field rest key)
+
+-- The entry under `key` gets the value `r`, or goes if `r` is None.
+abbrev pub edit : List Entry → List ℕ → Option Value → List Entry
+edit [] _ _ = []
+edit (e ∷ rest) key None = cond (is_key e key) (edit rest key None) (e ∷ edit rest key None)
+edit (e ∷ rest) key (Some r) =
+    cond (is_key e key) (record e { value = r } ∷ edit rest key (Some r)) (e ∷ edit rest key (Some r))
+
+abbrev pub map_of : List Entry → Value
+map_of entries = Map entries
+
+abbrev pub FitsOption : ℕ → Option Value → Type 0
+FitsOption _ None = ⊤
+FitsOption fuel (Some v) = Fits fuel v

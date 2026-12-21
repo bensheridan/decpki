@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Canonical CBOR (RFC 8949): a strict decoder, proved to return the unique canonical value whose
+# encoding is the input, and the encoder that defines it.
+rattle_library(
+    name = "cbor",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//sha2",
+        "@rattle//library/std",
+    ],
+)

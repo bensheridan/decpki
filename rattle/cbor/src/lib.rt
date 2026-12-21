@@ -1,0 +1,62 @@
+//! Canonical CBOR, as Python's `cbor2.dumps(..., canonical=True)` writes it: the shortest head for
+//! each number and length, definite lengths only, and map keys sorted by the length of their
+//! encoding, then bytewise (RFC 8949 4.2.3, RFC 7049 3.9).
+//!
+//! The decoder is strict. It accepts exactly the encodings of canonical values, so its contract
+//! needs no decoder in the spec: `decode` returns the value whose encoding is the input, if there
+//! is one, and that value is unique. Floats, tags, simple values other than false, true and null,
+//! and nesting deeper than 64 containers are refused; a trust bundle has none of them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod decode;
+mod encode;
+mod utf8;
+
+pub use decode::decode;
+pub use encode::{encode, encode_edited};
+
+/// How deep containers may nest: an item at depth `MAX_DEPTH` can't be an array or a map.
+pub const MAX_DEPTH: u32 = 64;
+
+#[derive(Drop)]
+#[total]
+pub enum Value {
+    Unsigned(u64),
+    /// The integer -1 - n.
+    Negative(u64),
+    Bytes(Vec<u8>),
+    /// UTF-8, checked.
+    Text(Vec<u8>),
+    Array(Vec<Value>),
+    /// In canonical order, with no key twice.
+    Map(Vec<Entry>),
+    /// 20 is false, 21 true and 22 null.
+    Simple(u8),
+}
+
+#[derive(Drop)]
+#[total]
+pub struct Entry {
+    pub key: Value,
+    pub value: Value,
+}
+
+impl Value {
+    /// The entry of a map whose key is the text `key`.
+    pub fn field<'a>(entries: &'a [Entry], key: &[u8]) -> Option<&'a Value>
+        ensures { result ≡ specs.Cbor.field entries.now key.now }
+    {
+        let mut i = 0;
+        'entries: while i < entries.len() {
+            if let Value::Text(name) = &entries[i].key {
+                if name.as_slice() == key {
+                    return Some(&entries[i].value);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+}

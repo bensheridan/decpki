@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Ed25519 signature verification (RFC 8032), proved equal to the affine-coordinate spec in specs/.
+rattle_library(
+    name = "curve25519",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//sha2",
+        "@rattle//library/std",
+    ],
+)

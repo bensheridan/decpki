@@ -1,0 +1,49 @@
+-- The Merkle tree of decpki/merkle.py.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.bundle.types use schema-Step as Step
+from Rattle.sha2.specs.Sha256 use sha256
+
+-- Python's order on str, which for UTF-8 text is the bytewise order, a prefix first.
+abbrev pub bytes_lt : List ℕ → List ℕ → Bool
+bytes_lt [] [] = false
+bytes_lt [] (_ ∷ _) = true
+bytes_lt (_ ∷ _) [] = false
+bytes_lt (a ∷ x) (b ∷ y) = ltb a b || (eqb a b && bytes_lt x y)
+
+abbrev pub leaf_hash : List ℕ → List ℕ
+leaf_hash data = sha256 (0 ∷ data)
+
+abbrev pub node_hash : List ℕ → List ℕ → List ℕ
+node_hash left right = sha256 (1 ∷ left ++ right)
+
+-- One level up: pairs, with the last node paired with itself if the level is odd.
+abbrev pub pairs : List (List ℕ) → List (List ℕ)
+pairs [] = []
+pairs (a ∷ []) = [ node_hash a a ]
+pairs (a ∷ b ∷ rest) = node_hash a b ∷ pairs rest
+
+-- Levels up to the root. Each halves the level, so as many steps as leaves are enough.
+abbrev pub up : ℕ → List (List ℕ) → List ℕ
+up zero level = get_or level 0 []
+up (suc f) [] = []
+up (suc f) (h ∷ []) = h
+up (suc f) (a ∷ b ∷ rest) = up f (pairs (a ∷ b ∷ rest))
+
+abbrev pub map_leaves : List (List ℕ) → List (List ℕ)
+map_leaves [] = []
+map_leaves (l ∷ rest) = leaf_hash l ∷ map_leaves rest
+
+-- build_tree, then get_root. No leaves: the hash of nothing.
+abbrev pub root : List (List ℕ) → List ℕ
+root [] = sha256 []
+root (l ∷ rest) = up (length (l ∷ rest)) (map_leaves (l ∷ rest))
+
+-- verify_proof, from the hash of the leaf.
+abbrev pub walk : List ℕ → List Step → List ℕ
+walk current [] = current
+walk current (s ∷ rest) = walk (cond s.left (node_hash s.hash current) (node_hash current s.hash)) rest

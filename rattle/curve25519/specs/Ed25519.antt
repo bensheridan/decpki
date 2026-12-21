@@ -1,0 +1,32 @@
+-- RFC 8032 5.1.7: verification of Ed25519 signatures, without the cofactor. A signature is R, 32
+-- bytes, then S, 32 bytes. It is valid when S < L, A decodes, and [S]B - [k]A encodes to R, where
+-- k = SHA-512(R || A || M) mod L. This is the check that OpenSSL makes.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use None, Some
+from Rattle.curve25519.specs.Constants use L
+from Rattle.curve25519.specs.Curve use B, decode, encode, padd, pneg, smul
+from Rattle.curve25519.specs.Field use le
+from Rattle.sha2.specs.Sha512 use sha512
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ x) (b ∷ y) = eqb a b && same x y
+
+abbrev pub verify : (public_key message signature : List ℕ) → Bool
+verify public_key message signature =
+    let r = take 32 signature in
+    let s = le (drop 32 signature) in
+    let k = le (sha512 (r ++ public_key ++ message)) % L in
+    cond (eqb (length public_key) 32 && eqb (length signature) 64 && ltb s L)
+      (elim (decode public_key) [
+        | None ↦ false
+        | Some a ↦ same (encode (padd (smul s B) (smul k (pneg a)))) r
+      ])
+      false
